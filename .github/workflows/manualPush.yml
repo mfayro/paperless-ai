@@ -11,6 +11,7 @@ on:
 
 jobs:
   docker:
+    if: github.repository == 'clusterzx/paperless-ai'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

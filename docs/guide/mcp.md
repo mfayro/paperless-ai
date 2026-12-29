@@ -79,6 +79,48 @@ These tools require a configured Paperless-ngx backend, a personal key with `mcp
 
 Notes use the shared Paperless-ngx identity and bypass the local undo history. These scopes only gate the new MCP tools. Other interfaces retain their existing rights. The delete scope also permits document deletion. Avoid granting it for routine review. Files can be larger than the client accepts after base64 encoding. See the [release checklist](release-handoff.md) before considering a client migration.
 
+### Companion management
+
+All tools below require `mcp` and `read`. Only administrators can grant the additional `mcpManage` permission. This new permission is excluded from presets. For notes, the optional user field contains a username or numeric ID when returned by the backend.
+
+| Tool | Additional permissions | Contract |
+| --- | --- | --- |
+| `get_instance_info` | None | API and server versions when known, visible document count. Omits user and host details. |
+| `get_task_status` | mcpManage, upload | Exact task_id. Returns status, related document ID and timestamps when available. No raw result text. |
+| `list_metadata` | None | kind and optional name_contains. Returns IDs and names, with available counts, tag fields or field types. |
+| `create_metadata`, `update_metadata` | mcpManage, metadata | Use name to create or item and new_name to rename. Tags support color, is_inbox_tag and parent_tag. Use none to clear a parent. Storage paths require a path template on creation. Simple custom fields require data_type. |
+| `delete_metadata` | mcpManage, metadata, delete | Requires kind, item and explicit confirm=true. Irreversible. |
+| `bulk_edit_documents` | mcpManage, write | 1–50 unique document_ids. Modify existing tags via modify_tags with add_tags or remove_tags. Use set_correspondent, set_document_type or set_storage_path with value (name, ID or none). |
+
+Kinds are tags, correspondents, document_types, storage_paths and custom_fields. Ambiguous names and IDs fail. Select-option changes, automatic matching rules, bulk deletion, reprocessing and implicit label creation in batches are unsupported. Batches run sequentially without transactional rollback. Inspect complete and each result, then re-read before retrying. Record previous storage paths externally because the local undo snapshot does not contain them. Avoid competing writers.
+
+### Optional OAuth resource server
+
+Disabled by default. This companion-only integration validates short-lived access tokens from a separately operated authorization server. It does not host a sign-in page, register clients or issue refresh tokens. Web sign-in alone does not enable MCP OAuth.
+
+Set PAPERLESS_AI_MCP_OAUTH to a single JSON object via private operator configuration. The following values are synthetic.
+
+```json
+{
+  "issuer": "https://issuer.example/",
+  "jwks": "https://issuer.example/keys",
+  "resource": "https://archive.example/mcp",
+  "clientId": "example-client",
+  "subject": "example-subject",
+  "userId": 1,
+  "keyId": 1,
+  "keyPrefix": "abcd1234"
+}
+```
+
+- Pin the issuer exactly as advertised and use its trusted HTTPS key set. Register the client and its exact callback with a provider supporting authorization code and PKCE S256. Require consent, audience binding, short token lifetimes and refresh token rotation. Test revocation and renewal with the intended client.
+- Use one controlled identity for the shared archive. Bind the immutable subject and client ID to an existing local user and dedicated personal key ID and eight-character prefix. Never put the key secret in this JSON. The personal key remains a usable credential and must be protected. Start with mcp and read only.
+- Forward POST /mcp and GET /.well-known/oauth-protected-resource and /.well-known/oauth-protected-resource/mcp over TLS. Keep administrative interfaces private. Reject untrusted hosts at the edge and rate-limit unauthenticated traffic.
+- Require RS256 access tokens of type at+jwt with iss, sub, client_id, a single aud equal to the exact resource, iat, exp, jti and space-separated scope. Maximum lifetime is 900 seconds. Each request intersects token scopes with local key permissions. Require mcp and read. Optional grants include mcpFiles, mcpNotes, mcpManage, metadata, write, upload and chat. Delete and admin are excluded from OAuth.
+- Revoke the local grant to block mapped access immediately. Provider-side revocation alone may leave signed tokens usable until expiration. Remove the setting and restart through the operator to disable OAuth. Existing personal keys continue to work. A separate account per archive user is not implemented.
+
+See [MCP authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization) and [client authentication](https://developers.openai.com/apps-sdk/build/auth/).
+
 ## Permissions of API keys
 
 Each key has its own permissions; it can never do more than its user, and in each library the user's role there applies too (viewers cannot change anything, whatever the key says).
@@ -102,7 +144,7 @@ Keys created before 4.5 that could change documents keep deleting and managing l
 
 ## Good to know
 
-- The MCP server takes personal API keys only – no sign-in sessions, not the old global key.
+- Use personal API keys or an explicitly configured companion OAuth grant. Sign-in sessions and the old global key are rejected.
 - Requests from web pages of other origins are refused.
 - Transport: Streamable HTTP (MCP 2025-03-26 to 2025-11-25), answers as JSON, without sessions or server-sent events.
 - It works with the built-in archive and with Paperless-ngx as the archive.

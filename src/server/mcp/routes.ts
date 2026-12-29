@@ -2,7 +2,7 @@
  * The MCP server of Paperless-AI at /mcp (Model Context Protocol, Streamable HTTP transport): AI agents
  * and assistants (Claude, Hermes, OpenCode, Cursor …) search, read, ask, change and add documents.
  *
- * - Only personal API keys with the `mcp` scope; what the tools may do follows the key's other scopes
+ * - Personal API keys or explicitly mapped OAuth grants with the `mcp` scope; what the tools may do follows the key's other scopes
  *   and libraries (tools.ts). The key's rate limit applies (app.ts).
  * - Stateless: every POST carries JSON-RPC message(s) and gets the JSON answer; no server-sent
  *   events, no sessions (GET and DELETE answer 405, as the transport allows).
@@ -69,7 +69,7 @@ export const mcpRoutes =
       const scope = req.access!;
       // A personal API key: what it may do is set per key (sessions and the old global key are not for agents).
       if (scope.principal.kind !== 'user' || scope.principal.via !== 'apiKey') {
-        return rpcError(reply, 403, RPC.invalidRequest, 'The MCP server needs a personal API key with the “MCP” permission (Settings → API keys)');
+        return rpcError(reply, 403, RPC.invalidRequest, 'The MCP server needs a personal API key or configured OAuth grant with MCP permission');
       }
       const requested = req.headers['mcp-protocol-version'];
       if (typeof requested === 'string' && requested && !(PROTOCOL_VERSIONS as readonly string[]).includes(requested)) {

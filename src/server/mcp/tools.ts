@@ -3,6 +3,7 @@
  * scope (read, write, delete, metadata, upload, chat). They go through the same code as the web
  * interface – the libraries and roles of the key's user apply to every document.
  */
+import { companionTools } from './companion.js';
 import { z } from 'zod';
 import type { AppContext } from '../context.js';
 import type { RagService } from '../rag/service.js';
@@ -188,7 +189,11 @@ async function documentNotes(t: ToolContext, document_id: number, action?: { not
       return { document_id, note_id: action.note_id, deleted: true };
     }
     const notes = await client.req<unknown>(path, { method: action ? 'POST' : 'GET', body: action, signal: t.signal });
-    return { document_id, notes: z.array(z.object({ id, note: z.string(), created: z.string().optional() })).parse(notes) };
+    const note = z.object({
+      id, note: z.string(), created: z.string().optional(),
+      user: z.union([id, z.object({ username: z.string() }).transform((u) => u.username)]).nullish(),
+    });
+    return { document_id, notes: note.array().parse(notes) };
   } catch {
     throw new ToolError('Note request failed. Check existing notes before retrying a change.');
   }
@@ -197,6 +202,7 @@ async function documentNotes(t: ToolContext, document_id: number, action?: { not
 // ---------------------------------------------------------------- tools
 
 export const TOOLS: ToolDef[] = [
+  ...companionTools,
   define({
     name: 'get_document_content',
     title: 'Read document text',

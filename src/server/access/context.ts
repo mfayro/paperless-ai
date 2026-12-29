@@ -18,7 +18,7 @@ function librariesEnabled(ctx: AppContext): boolean {
 
 /** Scopes an API key may carry for its user (admin only for admins). */
 export function allowedScopes(role: 'admin' | 'member'): ApiScope[] {
-  return API_SCOPES.filter((s) => role === 'admin' || !['admin', 'mcpFiles', 'mcpNotes'].includes(s));
+  return API_SCOPES.filter((s) => role === 'admin' || !['admin', 'mcpFiles', 'mcpNotes', 'mcpManage'].includes(s));
 }
 
 export function scopeFor(ctx: AppContext, principal: Principal, key: ApiKeyRow | null = null): AccessScope {

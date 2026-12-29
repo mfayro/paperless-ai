@@ -454,4 +454,56 @@ describe('Paperless-ngx companion tools', () => {
     }
   });
 
+  it('resolves metadata, handles partial batch results and verifies uploaded task IDs', async () => {
+    const c = await companionClient(['mcp', 'read', 'write', 'mcpManage', 'metadata', 'upload', 'delete']);
+    try {
+      h.paperless.addStoragePath('Shelf', 9);
+      expect((await call(c, 'get_instance_info')).structuredContent).toMatchObject({ statistics: { documents_total: 1 } });
+      expect((await call(c, 'get_task_status', { task_id: 'sample-task' })).structuredContent).toEqual({
+        task_id: 'sample-task',
+        status: 'SUCCESS',
+        document_id: 42,
+      });
+      expect((await call(c, 'get_task_status', { task_id: 'different' })).isError).toBe(true);
+      const kind = 'tags';
+      const created = await call(c, 'create_metadata', { kind, name: 'Review' });
+      expect(created.structuredContent).toMatchObject({ created: { name: 'Review' } });
+      expect(
+        (await call(c, 'update_metadata', { kind, item: 'Review', new_name: 'Checked', color: '#abcdef' })).structuredContent,
+      ).toMatchObject({ updated: { name: 'Checked', color: '#abcdef' } });
+      expect((await call(c, 'update_metadata', { kind, item: 'Checked', parent_tag: 'Checked' })).isError).toBe(true);
+      expect((await call(c, 'list_metadata', { kind, name_contains: 'CHECK' })).structuredContent).toMatchObject({ count: 1 });
+      const edit = { document_ids: [42, 999], action: 'modify_tags', add_tags: ['Checked'] };
+      expect((await call(c, 'bulk_edit_documents', edit)).structuredContent).toMatchObject({
+        complete: false,
+        results: [
+          { document_id: 42, ok: true },
+          { document_id: 999, ok: false },
+        ],
+      });
+      expect((await call(c, 'bulk_edit_documents', { ...edit, document_ids: [42, 42] })).isError).toBe(true);
+      expect(
+        (await call(c, 'bulk_edit_documents', { document_ids: [42], action: 'set_storage_path', value: 'Shelf' }))
+          .structuredContent,
+      ).toMatchObject({ complete: true });
+      expect(h.paperless.docs.get(42)?.storage_path).toBe(9);
+      expect((await call(c, 'delete_metadata', { kind, item: 'Checked' })).isError).toBe(true);
+      expect((await call(c, 'delete_metadata', { kind, item: 'Checked', confirm: true })).structuredContent).toMatchObject({
+        deleted: true,
+      });
+    } finally {
+      await c.close();
+    }
+  });
+
+  it('does not silently grant management tools to existing keys', async () => {
+    const c = await companionClient(['mcp', 'read', 'write', 'upload', 'metadata', 'delete']);
+    try {
+      for (const name of ['create_metadata', 'update_metadata', 'delete_metadata', 'bulk_edit_documents', 'get_task_status']) {
+        await expect(c.callTool({ name, arguments: {} })).rejects.toThrow(/Unknown tool/);
+      }
+    } finally {
+      await c.close();
+    }
+  });
 });

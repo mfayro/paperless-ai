@@ -22,6 +22,7 @@ import { NotConfiguredError } from '../context.js';
 import type { ProcessingEngine } from '../processing/engine.js';
 import type { RagService } from '../rag/service.js';
 import type { OcrService } from '../ocr/service.js';
+import { mcpOAuth } from '../mcp/oauth.js';
 import { resolveAccess } from '../auth.js';
 import { PaperlessError } from '../paperless/client.js';
 import { ArchiveError } from '../backend/types.js';
@@ -233,6 +234,7 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
   app.decorateRequest('principal', null);
   app.decorateRequest('access', null);
   const keyLimiter = new KeyRateLimiter();
+  const oauth = mcpOAuth();
   // Before the body is parsed and validated: unauthenticated or unauthorised callers learn nothing
   // about the input a route expects.
   app.addHook('onRequest', async (req, reply) => {
@@ -241,7 +243,10 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
     const url = req.routeOptions.url ?? '';
     let level: AuthLevel =
       req.routeOptions.config?.auth ?? (url.startsWith('/api/') || url.startsWith('/chat/') ? 'user' : 'public');
-    const resolved = await resolveAccess(ctx, req);
+    let resolved = await resolveAccess(ctx, req);
+    if (oauth && url === '/mcp' && !resolved.principal && req.headers.authorization?.startsWith('Bearer ')) {
+      resolved = (await oauth.resolve(ctx, req.headers.authorization.slice(7).trim())) ?? resolved;
+    }
     req.principal = resolved.principal;
     req.access = resolved.access;
     // The Paperless-ngx compatible API (/ngx/api/): its version headers on every answer (apps read
@@ -283,7 +288,7 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
       // WebDAV clients (scanners, file managers) ask for the credentials on this header.
       if (url.startsWith('/dav/')) reply.header('WWW-Authenticate', 'Basic realm="Paperless-AI inbox", charset="UTF-8"');
       // MCP clients: a Bearer token (the API key).
-      if (url === '/mcp') reply.header('WWW-Authenticate', 'Bearer realm="Paperless-AI MCP"');
+      if (url === '/mcp') reply.header('WWW-Authenticate', oauth && ctx.archiveMode() === 'paperless' ? oauth.challenge : 'Bearer realm="Paperless-AI MCP"');
       if (ngx) {
         // As Paperless-ngx: no credentials and wrong ones are told apart.
         const detail = req.headers.authorization ? 'Invalid token.' : 'Authentication credentials were not provided.';
@@ -374,6 +379,14 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
   await app.register(davRoutes(services));
   await app.register(migrationRoutes(services));
   await app.register(ngxRoutes(services));
+  if (oauth) {
+    for (const path of [oauth.path, '/.well-known/oauth-protected-resource']) {
+      app.get(path, { config: { auth: 'public' }, schema: { hide: true } }, async (_req, reply) => {
+        if (ctx.archiveMode() !== 'paperless') return reply.code(404).send();
+        return oauth.metadata;
+      });
+    }
+  }
   await app.register(mcpRoutes(services));
   await app.register(backupRoutes(services));
 

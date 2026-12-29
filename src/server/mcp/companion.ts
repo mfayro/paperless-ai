@@ -1,0 +1,249 @@
+import { z } from 'zod';
+import { hasScope, type ApiScope } from '../access/scope.js';
+import type { ToolDef, ToolContext } from './tools.js';
+import { applyPlannedUpdate, planManualUpdate } from '../processing/applier.js';
+
+const id = z.number().int().positive();
+const label = z.string().trim().min(1).max(256);
+const kind = z.enum(['tags', 'correspondents', 'document_types', 'storage_paths', 'custom_fields']);
+type Kind = z.infer<typeof kind>;
+const row = z.object({
+  id,
+  name: z.string(),
+  color: z.string().nullish(),
+  parent: id.nullish(),
+  is_inbox_tag: z.boolean().nullish(),
+  document_count: z.number().nullish(),
+  data_type: z.string().optional(),
+});
+type Item = z.infer<typeof row>;
+const changes = {
+  color: z
+    .string()
+    .regex(/^#[0-9a-f]{6}$/i)
+    .optional(),
+  parent_tag: label.optional(),
+  is_inbox_tag: z.boolean().optional(),
+  path: z.string().trim().min(1).max(1024).optional(),
+};
+
+async function items(t: ToolContext, k: Kind) {
+  return row.array().parse(await t.ctx.paperless().listAll('/' + k + '/'));
+}
+function resolve(rows: Item[], value: string) {
+  const matches = rows.filter((x) => String(x.id) === value || x.name.toLowerCase() === value.toLowerCase());
+  if (matches.length !== 1) throw new Error('Missing or ambiguous reference');
+  return matches[0].id;
+}
+async function save(
+  t: ToolContext,
+  k: Kind,
+  fields: { color?: string; parent_tag?: string; is_inbox_tag?: boolean; path?: string },
+  name?: string,
+  item?: string,
+  data_type?: string,
+) {
+  const rows = await items(t, k);
+  const current = item ? resolve(rows, item) : undefined;
+  const { color, parent_tag, is_inbox_tag, path } = fields;
+  if (k !== 'tags' && [color, parent_tag, is_inbox_tag].some((x) => x !== undefined)) throw new Error();
+  if ((path !== undefined && k !== 'storage_paths') || (k === 'storage_paths' && !current && !path)) throw new Error();
+  if ((data_type && k !== 'custom_fields') || (k === 'custom_fields' && !current && !data_type)) throw new Error();
+  if (name && rows.some((r) => r.id !== current && r.name.toLowerCase() === name.toLowerCase())) throw new Error();
+  const parent = parent_tag === undefined ? undefined : parent_tag === 'none' ? null : resolve(rows, parent_tag);
+  if (current && parent) {
+    const seen = new Set([current]);
+    let next: number | null | undefined = parent;
+    while (next) {
+      if (seen.has(next)) throw new Error();
+      seen.add(next);
+      next = rows.find((r) => r.id === next)?.parent;
+    }
+  }
+  const body = { name, color, parent, is_inbox_tag, path, data_type };
+  if (!Object.values(body).some((v) => v !== undefined)) throw new Error();
+  const result = await t.ctx
+    .paperless()
+    .req('/' + k + '/' + (current ? current + '/' : ''), { method: current ? 'PATCH' : 'POST', body, signal: t.signal });
+  t.ctx.metadata().invalidate();
+  return { [current ? 'updated' : 'created']: row.parse(result) };
+}
+
+const bulk = z.strictObject({
+  document_ids: z.array(id).min(1).max(50),
+  action: z.enum(['modify_tags', 'set_correspondent', 'set_document_type', 'set_storage_path']),
+  value: label.optional(),
+  add_tags: z.array(label).max(100).optional(),
+  remove_tags: z.array(label).max(100).optional(),
+  create_missing_metadata: z.literal(false).optional(),
+});
+async function batch(a: z.infer<typeof bulk>, t: ToolContext) {
+  const tags = a.action === 'modify_tags';
+  if (new Set(a.document_ids).size !== a.document_ids.length) throw new Error();
+  if (tags ? a.value !== undefined || (!a.add_tags?.length && !a.remove_tags?.length) : !a.value || a.add_tags || a.remove_tags)
+    throw new Error();
+  const rows = await items(
+    t,
+    tags
+      ? 'tags'
+      : a.action === 'set_correspondent'
+        ? 'correspondents'
+        : a.action === 'set_document_type'
+          ? 'document_types'
+          : 'storage_paths',
+  );
+  const add = (a.add_tags ?? []).map((v) => resolve(rows, v));
+  const remove = (a.remove_tags ?? []).map((v) => resolve(rows, v));
+  if (add.some((n) => remove.includes(n))) throw new Error();
+  const value = a.value && a.value !== 'none' ? resolve(rows, a.value) : null;
+  const results = [];
+  for (const document_id of a.document_ids) {
+    if (t.signal?.aborted) break;
+    try {
+      const doc = await t.ctx.backend(t.scope).getDocument(document_id);
+      const plan = await planManualUpdate(t.ctx, doc, {});
+      if (tags) plan.patch.tags = [...new Set([...(doc.tags ?? []), ...add])].filter((n) => !remove.includes(n));
+      else if (a.action === 'set_correspondent') plan.patch.correspondent = value;
+      else if (a.action === 'set_document_type') plan.patch.document_type = value;
+      else plan.patch.storage_path = value;
+      const updated = await applyPlannedUpdate(t.ctx, doc, plan, { source: 'edit', origin: t.origin, scope: t.scope });
+      const ok = tags
+        ? add.every((n) => updated.tags.includes(n)) && remove.every((n) => !updated.tags.includes(n))
+        : (a.action === 'set_correspondent'
+            ? updated.correspondent
+            : a.action === 'set_document_type'
+              ? updated.document_type
+              : updated.storage_path) === value;
+      results.push({ document_id, ok });
+    } catch {
+      results.push({ document_id, ok: false });
+    }
+  }
+  return { results, complete: results.length === a.document_ids.length && results.every((r) => r.ok) };
+}
+
+function tool<S extends z.ZodType>(
+  name: string,
+  title: string,
+  input: S,
+  required: ApiScope[],
+  readOnlyHint: boolean,
+  run: (args: z.output<S>, t: ToolContext) => Promise<unknown>,
+): ToolDef {
+  return {
+    name,
+    title,
+    description: title,
+    scope: 'read',
+    input,
+    available: ({ ctx, scope }) =>
+      ctx.archiveMode() === 'paperless' && ctx.paperlessConfigured() && required.every((s) => hasScope(scope, s)),
+    annotations: { readOnlyHint, destructiveHint: !readOnlyHint, openWorldHint: false },
+    run: async (args, t) => {
+      try {
+        return await run(args as z.output<S>, t);
+      } catch {
+        throw new Error('Companion request failed. Check IDs, permissions and current state before retrying.');
+      }
+    },
+  };
+}
+
+export const companionTools = [
+  tool('get_instance_info', 'Read companion version and visible document count', z.strictObject({}), [], true, async (_, t) => {
+    const info = await t.ctx.paperless().connect();
+    return {
+      version: info.serverVersion,
+      api_version: info.apiVersion,
+      statistics: { documents_total: await t.ctx.backend(t.scope).countDocuments() },
+    };
+  }),
+  tool(
+    'get_task_status',
+    'Check a Paperless-ngx upload task by its exact ID',
+    z.strictObject({ task_id: label }),
+    ['upload', 'mcpManage'],
+    true,
+    async ({ task_id }, t) => {
+      const raw = await t.ctx.paperless().req<unknown>('/tasks/', { query: { task_id }, signal: t.signal });
+      const list = Array.isArray(raw) ? raw : z.object({ results: z.array(z.unknown()) }).parse(raw).results;
+      const task = z.object({
+        task_id: z.string(),
+        status: z.string(),
+        related_document: z.union([id, z.string().regex(/^\d+$/)]).nullish(),
+        date_created: z.string().nullish(),
+        date_done: z.string().nullish(),
+      });
+      const matches = task
+        .array()
+        .parse(list)
+        .filter((x) => x.task_id === task_id);
+      if (matches.length !== 1) throw new Error();
+      const x = matches[0];
+      return {
+        task_id,
+        status: x.status,
+        document_id: x.related_document ? Number(x.related_document) : null,
+        created: x.date_created,
+        done: x.date_done,
+      };
+    },
+  ),
+  tool(
+    'list_metadata',
+    'List labels, custom fields or storage paths by kind',
+    z.strictObject({ kind, name_contains: label.optional() }),
+    [],
+    true,
+    async (a, t) => {
+      const found = (await items(t, a.kind)).filter(
+        (x) => !a.name_contains || x.name.toLowerCase().includes(a.name_contains.toLowerCase()),
+      );
+      return { kind: a.kind, count: found.length, items: found };
+    },
+  ),
+  tool(
+    'create_metadata',
+    'Create one label, storage path or simple custom field',
+    z.strictObject({
+      kind,
+      name: label,
+      ...changes,
+      data_type: z
+        .enum(['string', 'longtext', 'url', 'date', 'boolean', 'integer', 'float', 'monetary', 'documentlink'])
+        .optional(),
+    }),
+    ['mcpManage', 'metadata'],
+    false,
+    (a, t) => save(t, a.kind, a, a.name, undefined, a.data_type),
+  ),
+  tool(
+    'update_metadata',
+    'Update an existing label by name or ID. Use none to clear a parent.',
+    z.strictObject({ kind, item: label, new_name: label.optional(), ...changes }),
+    ['mcpManage', 'metadata'],
+    false,
+    (a, t) => save(t, a.kind, a, a.new_name, a.item),
+  ),
+  tool(
+    'delete_metadata',
+    'Permanently remove one metadata item after confirmation',
+    z.strictObject({ kind, item: label, confirm: z.literal(true) }),
+    ['mcpManage', 'metadata', 'delete'],
+    false,
+    async (a, t) => {
+      const target = resolve(await items(t, a.kind), a.item);
+      await t.ctx.paperless().req('/' + a.kind + '/' + target + '/', { method: 'DELETE', signal: t.signal });
+      t.ctx.metadata().invalidate();
+      return { deleted: true, id: target };
+    },
+  ),
+  tool(
+    'bulk_edit_documents',
+    'Edit existing labels or storage paths on up to 50 documents. Check each result. Use none to clear a field.',
+    bulk,
+    ['mcpManage', 'write'],
+    false,
+    batch,
+  ),
+];

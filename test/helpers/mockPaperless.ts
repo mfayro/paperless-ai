@@ -369,6 +369,9 @@ export class MockPaperless {
       });
     }
     if (path === '/api/documents/' && record.method === 'GET') return send(200, this.listDocuments(q, version, u));
+    if (path === '/api/tasks/' && record.method === 'GET') {
+      return send(200, [{ task_id: 'sample-task', status: 'SUCCESS', related_document: '42', result: 'internal detail' }]);
+    }
     if (path === '/api/storage_paths/' && record.method === 'GET') {
       const items = [...this.storagePaths.values()].sort((a, b) => a.name.localeCompare(b.name));
       return send(200, this.paginate(items, q, version, u, items.map((i) => i.id)));
@@ -779,6 +782,7 @@ export class MockPaperless {
       if (!Array.isArray(tags) || tags.some((t) => !this.tags.has(Number(t)))) errors.tags = ['Invalid pk - object does not exist.'];
       else next.tags = tags.map(Number);
     }
+    if ('storage_path' in body) next.storage_path = body.storage_path as number | null;
     if ('correspondent' in body) {
       if (body.correspondent !== null && !this.correspondents.has(Number(body.correspondent))) errors.correspondent = ['Invalid pk'];
       else next.correspondent = body.correspondent as number | null;

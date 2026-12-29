@@ -46,6 +46,8 @@ const de: Record<string, string> = {
   'Manage labels': 'Labels verwalten',
   'Upload documents': 'Dokumente hochladen',
   'Ask & chat': 'Fragen & Chat',
+  'MCP management': 'MCP-Verwaltung',
+  'Enable scoped companion metadata changes, batch edits and task status': 'Metadatenänderungen, Sammelbearbeitung und Aufgabenstatus im Rahmen der erteilten Rechte erlauben',
   'MCP files': 'MCP-Dateien',
   'MCP notes': 'MCP-Notizen',
   'Paperless-ngx downloads and thumbnails with MCP and read permission': 'Downloads und Vorschaubilder aus Paperless-ngx mit MCP- und Leserecht',
