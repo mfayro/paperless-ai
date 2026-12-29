@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   roundtrip:
+    if: github.repository == 'clusterzx/paperless-ai'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
