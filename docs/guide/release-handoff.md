@@ -21,3 +21,7 @@ Development baseline is upstream v4.13.1 (c7b1d4f9beb2b20bdb46117d42d35802f6fe64
 ## Disposable image smoke test
 
 Run `sh scripts/check-cpu-image.sh` in a clean checkout on an isolated local Docker test host. It builds from the committed tree, prints the local image ID and architecture and checks health using temporary storage with networking disabled. The build downloads dependencies. A registry digest, upgrade rehearsal, authenticated API checks and release approval are separate requirements.
+
+## Entwicklung im Fork
+
+Für Beiträge gelten die [Hinweise zu Entwicklung, Tests und Freigabe](fork-development.md).
