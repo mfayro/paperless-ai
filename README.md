@@ -1,7 +1,7 @@
 # 📄 Paperless-AI
 
 <!-- public-navigation:start -->
-[Pull requests](https://github.com/mfayro/paperless-ai/pulls) · [Checks](https://github.com/mfayro/paperless-ai/actions) · [Contributor rules](AGENTS.md) · [Task template](.github/ISSUE_TEMPLATE/task.md) · [Scope](PROFILE.md)
+[Pull requests](https://github.com/mfayro/paperless-ai/pulls) · [Checks](https://github.com/mfayro/paperless-ai/actions) · [Contributor rules](AGENTS.md) · [Task template](.github/ISSUE_TEMPLATE/task.md) · [Scope](PROFILE.md) · [Overview](OVERVIEW.md)
 <!-- public-navigation:end -->
 
 [![GitHub commit activity](https://img.shields.io/github/commit-activity/t/clusterzx/paperless-ai)](https://github.com/clusterzx/paperless-ai/commits/main)
