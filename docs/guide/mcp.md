@@ -96,6 +96,33 @@ All tools below require `mcp` and `read`. Only administrators can grant the addi
 
 Kinds are tags, correspondents, document_types, storage_paths and custom_fields. Ambiguous names and IDs fail. Bulk deletion, reprocessing and implicit label creation in batches are unsupported. Batches run sequentially without transactional rollback. Inspect complete and each result, then re-read before retrying. Record previous storage paths externally because the local undo snapshot does not contain them. Avoid competing writers.
 
+### Integrierte OAuth-Anmeldung für den Companion-Modus
+
+Der Fork kann die MCP-Anmeldung im Paperless-AI-Prozess betreiben. Der Modus ist standardmäßig aus. Er verwendet die lokale Anmeldung mit dem eingerichteten zweiten Faktor und eine eigene Bestätigungsseite für die angeforderten Rechte. Die Verbindung zum Archiv verwendet weiterhin das gemeinsame Paperless-ngx-Konto. Die Zustimmung zu OAuth trennt keine Archivbestände voneinander.
+
+**Konfiguration für einen Client und ein Konto**
+
+Auf dem Server ausschließlich eine der Variablen `PAPERLESS_AI_MCP_EMBEDDED` und `PAPERLESS_AI_MCP_OAUTH` setzen. Bei beiden zusammen bricht der Start ab. Das folgende Beispiel zeigt den JSON-Wert für `PAPERLESS_AI_MCP_EMBEDDED` mit künstlichen Angaben.
+
+```json
+{
+  "origin": "https://archive.example",
+  "clientId": "example-client",
+  "redirectUri": "https://client.example/callback",
+  "userId": 1,
+  "keyId": 7,
+  "keyPrefix": "test1234",
+  "persist": false
+}
+```
+
+- Eine dedizierte lokale API-Berechtigung mit möglichst wenigen Rechten anlegen. Nur Benutzer-ID, Schlüssel-ID und achtstelliges Präfix eintragen. Der vollständige API-Schlüssel bleibt privat. Der Server prüft pro MCP-Aufruf die Schnittmenge aus aktiver lokaler Berechtigung, Rolle und Token. Die Basis ist `mcp read`. Lösch- und Adminrechte sind über OAuth ausgeschlossen.
+- Die HTTPS-Herkunft ohne abschließenden Schrägstrich angeben. Beim vorab registrierten öffentlichen Client dieselbe Kennung, Authentifizierungsmethode `none` und exakt die vom Client angegebene HTTPS-Rücksprungadresse ohne Query oder Fragment verwenden. Keine dynamische Registrierung. Die [Client-Anforderungen](https://developers.openai.com/plugins/build/auth) vor einem echten Verbindungstest abgleichen.
+- Der Client liest `/.well-known/oauth-protected-resource/mcp` und `/.well-known/oauth-authorization-server`. Für `/oauth/authorize` und `/oauth/token` den vollständigen MCP-Endpunkt als `resource` verwenden. Der Autorisierungscode gilt 60 Sekunden. PKCE mit S256 ist Pflicht. Für eine Verlängerung `offline_access` und `prompt=consent` anfordern. Zugriffstoken gelten fünf Minuten. Die Freigabe und das rotierende Aktualisierungstoken sind auf höchstens einen Tag begrenzt.
+- Nur vertrauenswürdige Proxys zulassen. Host und HTTPS-Protokoll verifizieren, eingehende Weiterleitungsheader ersetzen und Anmeldeversuche begrenzen. Die Login-Seite benötigt die reguläre Weboberfläche mit Sitzungszugriff. Kein pauschales Freischalten der administrativen API. Autorisierungscodes, Cookies, Token und URL-Parameter aus Protokollen ausschließen.
+- Standardmäßig beendet ein Neustart die Verbindung. Mit `persist: true` speichert der Server die OAuth-Daten verschlüsselt in `mcp-oauth.db` im Datenverzeichnis. Die Datei enthält vertrauliche Anmeldedaten. Die Erneuerung benötigt denselben Instanzschlüssel und dieselbe Konfiguration. Nach einer Rücksicherung keine alten Freigaben ungeprüft wiederverwenden.
+- Zum Trennen das Token über `/oauth/revoke` widerrufen oder die dedizierte lokale Berechtigung sperren. Zum Rückbau zuerst die Berechtigung sperren, dann die Konfigurationsvariable entfernen und die Anwendung kontrolliert neu starten. Vorhandene separate API-Schlüssel bleiben verfügbar.
+
 ### Optional OAuth resource server
 
 Disabled by default. This companion-only integration validates short-lived access tokens from a separately operated authorization server. It does not host a sign-in page, register clients or issue refresh tokens. Web sign-in alone does not enable MCP OAuth.
@@ -179,8 +206,10 @@ Mit Node 22 nach `npm ci` im Projektordner `node --import tsx e2e/companion-read
 
 Der [Integrationstest](../../e2e/companion-check.ts) benötigt für jeden Lauf ein leeres, kurzlebiges Paperless-ngx mit den beiden Testkonten aus dem Job `disposable-companion` in [ci.yml](../../.github/workflows/ci.yml). Der Test lädt synthetische Dateien hoch, ändert Metadaten und den Eigentümer eines Dokuments. Ausschließlich eine isolierte Testdatenbank verwenden und anschließend vollständig verwerfen. Keine produktive Konfiguration oder Sicherung laden.
 
-1. Unter Node 22 im frischen Checkout `npm ci` ausführen. Für den optionalen [Testanbieter](../../e2e/oauth/fixture.mjs) zusätzlich `npm install --prefix e2e/oauth --no-save --package-lock=false --ignore-scripts oidc-provider@9.16.4` ausführen. Der Anbieter gehört nur zur Testumgebung.
+1. Unter Node 22 im frischen Checkout `npm ci` ausführen. Die Bibliothek für den [separaten Testanbieter](../../e2e/oauth/fixture.mjs) ist bereits enthalten.
 2. Die im Job erzeugten Variablen `DISPOSABLE_NGX_PORT`, `PAPERLESS_ADMIN_PASSWORD` und `FIXTURE_READER_PASSWORD` nur im Testprozess bereitstellen. Für den normalen Lauf mit Einmalschlüssel `node --import tsx e2e/companion-check.ts` starten. Danach die Testinstanz neu erstellen.
 3. Für OAuth ein kurzlebiges, selbstsigniertes TLS-Zertifikat mit dem IPv4-Loopback als IP-SAN außerhalb des Repositorys erzeugen. Nur für diesen Node-Prozess `NODE_EXTRA_CA_CERTS` auf das Zertifikat und `DISPOSABLE_TLS_KEY` auf die geschützte Schlüsseldatei setzen. `PAPERLESS_AI_MCP_OAUTH` muss ungesetzt sein. Mit `DISPOSABLE_OAUTH=1 node --import tsx e2e/companion-check.ts` starten. Die lokalen TLS-Ports 18472 und 18473 müssen frei sein. Die Zertifikatsprüfung bleibt aktiv.
 4. Der Test simuliert Anmeldung und Zustimmung. Er prüft die Ressourcenbeschreibung, den Autorisierungscode mit PKCE S256, die Rücksprungadresse und den Zustand, die Signatur über JWKS, die Tokenrotation sowie getrennte Lese- und Schreibrechte. Er prüft die gespeicherten Werte über die API. Das eingeschränkte zweite Backend-Konto verwendet weiterhin einen lokalen Testschlüssel. Ein widerrufenes Aktualisierungstoken muss scheitern. Ein schon ausgestelltes Zugriffstoken kann bis zum Ablauf gültig bleiben. Die lokale Sperre muss sofort HTTP 401 liefern.
 5. Testinstanz, Testschlüssel und Zertifikat nach dem Lauf entfernen. Die Anmeldung über einen externen Anbieter und die Benutzerzustimmung in einem echten Client bleiben eigene Prüfschritte.
+
+Für die [integrierte Anmeldung](../../e2e/oauth/embedded.mjs) eine weitere leere Testinstanz und dieselben Testvariablen für Archiv und TLS verwenden. Beide MCP-OAuth-Konfigurationsvariablen ungesetzt lassen. Nach `npm run build` mit installiertem Playwright-Chromium und freiem lokalem Port 18474 den Befehl `DISPOSABLE_OAUTH=embedded node --import tsx e2e/companion-check.ts` ausführen. Der Browser verwendet die lokale Anmeldeseite mit Einmalcode, lehnt zunächst ab und bestätigt anschließend getrennte Lese- und Schreibfreigaben. Der Test startet die HTTP-Anwendung neu und prüft Erneuerung, Schreibzugriff und sofortige Sperre. Der Rücksprung endet lokal im Testbrowser. Auch diese Testinstanz nach Abschluss verwerfen.

@@ -143,7 +143,10 @@ export default function LoginPage() {
   const signedIn = async () => {
     const next = nextPath();
     const s = await refresh();
-    if (s && !s.setupRequired) navigate(next, { replace: true });
+    if (s && !s.setupRequired) {
+      if (/^\/oauth\/interaction\/[a-zA-Z0-9_-]+$/.test(next)) window.location.replace(next);
+      else navigate(next, { replace: true });
+    }
   };
 
   const submit = async (e: FormEvent) => {

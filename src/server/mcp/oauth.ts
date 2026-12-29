@@ -4,7 +4,7 @@ import type { AppContext } from '../context.js';
 import { scopeFor } from '../access/context.js';
 import type { Principal } from '../access/scope.js';
 
-const endpoint = z
+export const endpoint = z
   .string()
   .url()
   .refine((value) => {
@@ -24,6 +24,35 @@ const policy = z.strictObject({
   keyPrefix: z.string().regex(/^[a-z0-9]{8}$/),
 });
 
+export const scopes = ['mcp', 'read', 'write', 'mcpFiles', 'mcpNotes', 'mcpManage', 'metadata', 'upload', 'chat'] as const;
+export type Mapping = Pick<z.infer<typeof policy>, 'userId' | 'keyId' | 'keyPrefix'>;
+
+export function mappedAccess(ctx: AppContext, cfg: Mapping, scope: string) {
+  const grants = new Set(scope.split(' '));
+  const key = ctx.repos.apiKeys.get(cfg.keyId);
+  if (
+    !key ||
+    key.user_id !== cfg.userId ||
+    key.prefix !== cfg.keyPrefix ||
+    key.revoked_at != null ||
+    (key.expires_at != null && key.expires_at <= Date.now())
+  )
+    return null;
+  const user = ctx.repos.users.byId(cfg.userId);
+  if (!user || user.disabled_at) return null;
+  const principal: Principal = {
+    kind: 'user',
+    userId: user.id,
+    username: user.username,
+    role: user.role,
+    via: 'apiKey',
+    apiKeyId: key.id,
+  };
+  const limited = { ...key, scopes: scopes.filter((s) => grants.has(s) && key.scopes.includes(s)) };
+  if (!limited.scopes.includes('mcp') || !limited.scopes.includes('read')) return null;
+  return { principal, key: limited, access: scopeFor(ctx, principal, limited) };
+}
+
 // One configured subject for the shared companion archive. Never infer identity from email or a username.
 export function mcpOAuth(raw = process.env.PAPERLESS_AI_MCP_OAUTH) {
   if (!raw) return null;
@@ -34,7 +63,6 @@ export function mcpOAuth(raw = process.env.PAPERLESS_AI_MCP_OAUTH) {
     throw new Error('Invalid PAPERLESS_AI_MCP_OAUTH configuration');
   }
   const keys = createRemoteJWKSet(new URL(cfg.jwks), { timeoutDuration: 3000 });
-  const scopes = ['mcp', 'read', 'write', 'mcpFiles', 'mcpNotes', 'mcpManage', 'metadata', 'upload', 'chat'] as const;
   const path = '/.well-known/oauth-protected-resource/mcp';
   return {
     path,
@@ -66,29 +94,7 @@ export function mcpOAuth(raw = process.env.PAPERLESS_AI_MCP_OAUTH) {
           payload.exp! - payload.iat! > 900
         )
           return null;
-        const grants = new Set(payload.scope.split(' '));
-        const key = ctx.repos.apiKeys.get(cfg.keyId);
-        if (
-          !key ||
-          key.user_id !== cfg.userId ||
-          key.prefix !== cfg.keyPrefix ||
-          key.revoked_at != null ||
-          (key.expires_at != null && key.expires_at <= Date.now())
-        )
-          return null;
-        const user = ctx.repos.users.byId(cfg.userId);
-        if (!user || user.disabled_at) return null;
-        const principal: Principal = {
-          kind: 'user',
-          userId: user.id,
-          username: user.username,
-          role: user.role,
-          via: 'apiKey',
-          apiKeyId: key.id,
-        };
-        const limited = { ...key, scopes: scopes.filter((s) => grants.has(s) && key.scopes.includes(s)) };
-        if (!limited.scopes.includes('mcp') || !limited.scopes.includes('read')) return null;
-        return { principal, key: limited, access: scopeFor(ctx, principal, limited) };
+        return mappedAccess(ctx, cfg, payload.scope);
       } catch {
         // Never leak provider diagnostics, claims or keys into client errors or logs.
         return null;

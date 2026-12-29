@@ -22,6 +22,7 @@ import { NotConfiguredError } from '../context.js';
 import type { ProcessingEngine } from '../processing/engine.js';
 import type { RagService } from '../rag/service.js';
 import type { OcrService } from '../ocr/service.js';
+import { embeddedOAuth } from '../mcp/embedded.js';
 import { mcpOAuth } from '../mcp/oauth.js';
 import { resolveAccess } from '../auth.js';
 import { PaperlessError } from '../paperless/client.js';
@@ -234,7 +235,7 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
   app.decorateRequest('principal', null);
   app.decorateRequest('access', null);
   const keyLimiter = new KeyRateLimiter();
-  const oauth = mcpOAuth();
+
   // Before the body is parsed and validated: unauthenticated or unauthorised callers learn nothing
   // about the input a route expects.
   app.addHook('onRequest', async (req, reply) => {
@@ -379,6 +380,7 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
   await app.register(davRoutes(services));
   await app.register(migrationRoutes(services));
   await app.register(ngxRoutes(services));
+  const oauth = process.env.PAPERLESS_AI_MCP_EMBEDDED ? await embeddedOAuth(app, ctx) : mcpOAuth();
   if (oauth) {
     for (const path of [oauth.path, '/.well-known/oauth-protected-resource']) {
       app.get(path, { config: { auth: 'public' }, schema: { hide: true } }, async (_req, reply) => {
@@ -412,6 +414,10 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
   }
   const indexHtml = hasUi ? fs.readFileSync(indexFile!, 'utf8') : null;
   app.setNotFoundHandler((req, reply) => {
+    // Never return the single-page app as successful OAuth discovery or an inactive endpoint.
+    if (/^\/(?:oauth\/|\.well-known\/(?:oauth-|openid-configuration))/.test(req.url)) {
+      return reply.code(404).send({ error: 'Not found' });
+    }
     // Missing build files (e.g. an old tab after an upgrade) must fail as 404, not load index.html.
     const isApi = req.url.startsWith('/api/') || req.url.startsWith('/chat/') || req.url.startsWith('/assets/');
     if (req.method === 'GET' && !isApi && indexHtml) {

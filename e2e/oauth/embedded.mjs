@@ -1,0 +1,198 @@
+import { newTotpSecret, timeStep, totpCode } from '../../src/server/totp.ts';
+import assert from 'node:assert/strict';
+import { randomBytes, createHash, X509Certificate } from 'node:crypto';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import https from 'node:https';
+import path from 'node:path';
+import { chromium } from '@playwright/test';
+import { buildApp } from '../../src/server/http/app.ts';
+import { TEST_USER, TEST_PASSWORD } from '../../test/helpers/appHarness.ts';
+
+export async function connect(h, grant, host) {
+  assert(!process.env.PAPERLESS_AI_MCP_EMBEDDED && !process.env.PAPERLESS_AI_MCP_OAUTH);
+  const tls = { key: fs.readFileSync(process.env.DISPOSABLE_TLS_KEY), cert: fs.readFileSync(process.env.NODE_EXTRA_CA_CERTS) };
+  const origin = 'https://' + host + ':18474',
+    resource = origin + '/mcp',
+    redirectUri = origin + '/test-callback',
+    clientId = 'local-test';
+  const userId = h.ctx.repos.users.byUsername(TEST_USER).id;
+  const secret = newTotpSecret();
+  h.ctx.repos.users.setPendingTotp(userId, secret);
+  h.ctx.repos.users.enableTotp(userId, timeStep() - 2, []);
+  const config = {
+    persist: true,
+    origin,
+    redirectUri,
+    clientId,
+    userId,
+    keyId: grant.id,
+    keyPrefix: h.ctx.repos.apiKeys.get(grant.id).prefix,
+  };
+  let app, server, browser;
+  const close = async () => {
+    delete process.env.PAPERLESS_AI_MCP_EMBEDDED;
+    await browser?.close();
+    server?.close();
+    await app?.close();
+  };
+  try {
+    process.env.PAPERLESS_AI_MCP_EMBEDDED = JSON.stringify(config);
+    app = await buildApp(h, { staticDir: path.resolve('dist/public') });
+    delete process.env.PAPERLESS_AI_MCP_EMBEDDED;
+    await app.ready();
+    server = https.createServer(tls, (req, res) => app.server.emit('request', req, res)).listen(18474, host);
+    await once(server, 'listening');
+    const meta = await (await fetch(origin + '/.well-known/oauth-authorization-server')).json();
+    assert(
+      meta.issuer === origin &&
+        meta.authorization_endpoint === origin + '/oauth/authorize' &&
+        meta.code_challenge_methods_supported.includes('S256'),
+    );
+    const protectedMeta = await (await fetch(origin + '/.well-known/oauth-protected-resource/mcp')).json();
+    assert(protectedMeta.resource === resource && protectedMeta.authorization_servers[0] === origin);
+    const pin = createHash('sha256')
+      .update(new X509Certificate(tls.cert).publicKey.export({ type: 'spki', format: 'der' }))
+      .digest('base64');
+    browser = await chromium.launch({ args: ['--ignore-certificate-errors-spki-list=' + pin] });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    page.setDefaultTimeout(7000);
+    await page.route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname === '/test-callback') return route.fulfill({ body: 'callback', contentType: 'text/plain' });
+      return route.continue();
+    });
+    const random = () => randomBytes(32).toString('base64url');
+    const post = async (url, args) => {
+      assert(new URL(url).origin === origin);
+      return fetch(url, { method: 'POST', redirect: 'error', body: new URLSearchParams({ client_id: clientId, ...args }) });
+    };
+    async function authorize(scope, deny = false, badVerifier = false) {
+      const state = random(),
+        code_verifier = random();
+      const query = new URLSearchParams({
+        client_id: clientId,
+        response_type: 'code',
+        redirect_uri: redirectUri,
+        resource,
+        scope: 'offline_access ' + scope,
+        prompt: 'consent',
+        state,
+        code_challenge_method: 'S256',
+        code_challenge: createHash('sha256').update(code_verifier).digest('base64url'),
+      });
+      const auth = meta.authorization_endpoint + '?' + query;
+      if (deny) {
+        for (const [name, value] of [
+          ['resource', origin + '/wrong'],
+          ['redirect_uri', origin + '/other'],
+          ['scope', 'mcp read delete'],
+          ['client_id', 'other'],
+          ['code_challenge_method', 'plain'],
+        ]) {
+          const bad = new URL(auth);
+          bad.searchParams.set(name, value);
+          assert((await fetch(bad, { redirect: 'manual' })).status === 400);
+        }
+      }
+      await page.goto(auth);
+      if (deny) {
+        await page.locator('[autocomplete=username]').fill(TEST_USER);
+        await page.locator('[autocomplete=current-password]').fill(TEST_PASSWORD);
+        await page.locator('[autocomplete=current-password]').press('Enter');
+        const factor = page.locator('[autocomplete=one-time-code]');
+        await factor.waitFor();
+        await factor.fill(totpCode(secret, timeStep()));
+        await factor.press('Enter');
+      }
+      const button = page.getByRole('button', { name: deny ? 'Ablehnen' : 'Zulassen' });
+      await button.waitFor();
+      assert((await page.locator('body').innerText()).includes(clientId));
+      if (deny) {
+        const cookie = (await page.context().cookies(page.url())).map((c) => c.name + '=' + c.value).join('; ');
+        const rejected = await fetch(page.url(), {
+          method: 'POST',
+          headers: { cookie, Origin: 'https://other.invalid' },
+          body: new URLSearchParams({ choice: 'allow' }),
+          redirect: 'manual',
+        });
+        assert(rejected.status === 403);
+      }
+      await button.click();
+      await page.waitForURL(redirectUri + '**');
+      const response = new URL(page.url()).searchParams;
+      assert(response.get('state') === state && response.get('iss') === origin);
+      if (deny) {
+        assert(response.get('error') === 'access_denied' && !response.has('code'));
+        return;
+      }
+      const code = response.get('code');
+      assert(code);
+      const exchange = { grant_type: 'authorization_code', code, code_verifier, redirect_uri: redirectUri, resource };
+      if (badVerifier) {
+        const invalid = await (await post(meta.token_endpoint, { ...exchange, code_verifier: random() })).json();
+        assert(invalid.error === 'invalid_grant' && !invalid.access_token);
+        return;
+      }
+      const tokens = await (await post(meta.token_endpoint, exchange)).json();
+      assert(tokens.access_token && tokens.refresh_token, 'Token exchange failed');
+      return tokens;
+    }
+    const list = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
+    async function invoke(token, payload) {
+      const r = await fetch(resource, {
+        method: 'POST',
+        redirect: 'error',
+        headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const obj = await r.json();
+      return { statusCode: r.status, json: () => obj };
+    }
+    await authorize('mcp read', true);
+    console.log('PASS browser sign-in with TOTP, origin protection and denial');
+    await authorize('mcp read', false, true);
+    const read = await authorize('mcp read');
+    const tools = (await invoke(read.access_token, list)).json().result.tools;
+    assert(!tools.some((x) => x.name === 'upload_document'));
+    const denied = await invoke(read.access_token, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'create_metadata', arguments: { kind: 'tags', name: 'Denied' } },
+    });
+    assert(denied.json().error || denied.json().result.isError);
+    const tokens = await authorize('mcp read write metadata mcpFiles mcpManage upload mcpNotes');
+    const refresh = async (refresh_token) =>
+      (await post(meta.token_endpoint, { grant_type: 'refresh_token', refresh_token, resource })).json();
+    await app.close();
+    process.env.PAPERLESS_AI_MCP_EMBEDDED = JSON.stringify(config);
+    app = await buildApp(h);
+    delete process.env.PAPERLESS_AI_MCP_EMBEDDED;
+    await app.ready();
+    const renewed = await refresh(tokens.refresh_token);
+    assert(renewed.refresh_token && renewed.refresh_token !== tokens.refresh_token && renewed.access_token);
+    const names = (await invoke(renewed.access_token, list)).json().result.tools.map((x) => x.name);
+    assert(names.includes('upload_document') && !names.includes('delete_document_note'));
+    console.log('PASS embedded OAuth with PKCE, read-only denial and rotated writer');
+    return {
+      invoke: (payload) => invoke(renewed.access_token, payload),
+      close: async () => {
+        try {
+          assert((await post(meta.revocation_endpoint, { token: renewed.refresh_token, token_type_hint: 'refresh_token' })).ok);
+          assert((await refresh(renewed.refresh_token)).error === 'invalid_grant');
+          assert((await invoke(renewed.access_token, list)).statusCode === 401);
+          h.ctx.repos.apiKeys.revoke(grant.id);
+          assert((await invoke(read.access_token, list)).statusCode === 401);
+          console.log('PASS provider and local revocation');
+        } finally {
+          await close();
+        }
+      },
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}

@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createHarness } from '../test/helpers/appHarness.js';
 import { makePdf } from '../test/helpers/pdf.js';
 
-assert(!process.env.DISPOSABLE_OAUTH || process.env.DISPOSABLE_OAUTH === '1');
+assert(!process.env.DISPOSABLE_OAUTH || ['1', 'embedded'].includes(process.env.DISPOSABLE_OAUTH));
 const port = process.env.DISPOSABLE_NGX_PORT;
 const password = process.env.PAPERLESS_ADMIN_PASSWORD;
 assert(port && /^\d+$/.test(port) && password && /^[0-9a-f]{48}$/.test(password));
@@ -29,9 +29,8 @@ try {
     name: 'disposable',
     scopes: ['mcp', 'read', 'write', 'metadata', 'mcpFiles', 'mcpNotes', 'mcpManage', 'upload'],
   });
-  const fixture = './oauth/fixture.mjs';
-  const session =
-    process.env.DISPOSABLE_OAUTH === '1' ? await (await import(fixture)).connect(h, grant, new URL(url).hostname) : null;
+  const fixture = process.env.DISPOSABLE_OAUTH === 'embedded' ? './oauth/embedded.mjs' : './oauth/fixture.mjs';
+  const session = process.env.DISPOSABLE_OAUTH ? await (await import(fixture)).connect(h, grant, new URL(url).hostname) : null;
   try {
     async function call(name: string, args: Record<string, unknown> = {}) {
       const payload = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } };
