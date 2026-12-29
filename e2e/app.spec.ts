@@ -300,7 +300,10 @@ test('modals keep the focus while typing and trap Tab', async ({ page }) => {
   await open.click();
   const dialog = page.getByRole('dialog', { name: 'Save in the prompt library' });
   const name = dialog.getByLabel('Name');
+  // Opening the dialog populates the default name in a React effect.
+  await expect(name).toHaveValue(/^Prompt /);
   await name.fill('');
+  await expect(name).toHaveValue('');
   await name.pressSequentially('Works well for invoices');
   await expect(name).toHaveValue('Works well for invoices');
   for (let i = 0; i < 15; i++) await page.keyboard.press('Tab');
