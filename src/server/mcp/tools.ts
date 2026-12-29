@@ -681,7 +681,14 @@ export const TOOLS: ToolDef[] = [
 /** The tools the scope may use (and that are available here). */
 export function toolsFor(t: Pick<ToolContext, 'ctx' | 'rag' | 'scope'>): ToolDef[] {
   return TOOLS.filter((tool) => hasScope(t.scope, tool.scope) && (!tool.available || tool.available(t)))
-    .map((tool) => tool.name === 'search_documents' ? { ...tool, input: companion(t) ? companionSearch : builtinSearch } : tool);
+    .map((tool) => {
+      if (tool.name === 'search_documents') return { ...tool, input: companion(t) ? companionSearch : builtinSearch };
+      // Never silently drop a companion client's requested write options.
+      if (companion(t) && (tool.name === 'update_document' || tool.name === 'upload_document') && tool.input instanceof z.ZodObject) {
+        return { ...tool, input: tool.input.strict() };
+      }
+      return tool;
+    });
 }
 
 /** The JSON schema of a tool's input, as MCP lists it. */

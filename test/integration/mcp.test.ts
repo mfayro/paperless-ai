@@ -411,6 +411,24 @@ describe('Paperless-ngx companion tools', () => {
     }
   });
 
+  it('rejects unsupported companion write fields before any partial change or upload', async () => {
+    const c = await companionClient(['mcp', 'read', 'write', 'upload']);
+    try {
+      const title = h.paperless.docs.get(42)?.title;
+      const posts = h.paperless.calls('POST').length;
+      const edit = await call(c, 'update_document', { id: 42, title: 'Neuer Titel', storage_path: 'A' });
+      const upload = await call(c, 'upload_document', {
+        filename: 'test.txt', content_base64: 'VGVzdA==', analyse: false, wait_for_completion: true,
+      });
+      expect(edit.isError).toBe(true);
+      expect(upload.isError).toBe(true);
+      expect(h.paperless.docs.get(42)?.title).toBe(title);
+      expect(h.paperless.calls('POST')).toHaveLength(posts);
+    } finally {
+      await c.close();
+    }
+  });
+
   it('keeps existing tags on incremental edits and refuses incomplete metadata', async () => {
     const c = await companionClient(['mcp', 'read', 'write']);
     try {
