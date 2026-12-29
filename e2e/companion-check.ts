@@ -95,6 +95,8 @@ try {
   const reader = await createHarness({ config: { paperless: { url, token: readerToken } } });
   try {
     await reader.login();
+    const connection = await reader.ctx.paperless().connect().catch(() => null);
+    assert(connection && !connection.user.isSuperuser && connection.user.username === 'reader', 'Reader negotiation failed');
     // Give the MCP key more rights than the underlying account to check both boundaries independently.
     const grant = reader.ctx.repos.apiKeys.create(reader.ctx.repos.users.byUsername('admin')!.id, {
       name: 'restricted backend',

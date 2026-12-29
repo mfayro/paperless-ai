@@ -77,6 +77,8 @@ These tools require a configured Paperless-ngx backend, a personal key with `mcp
 | `add_document_note` | `document_id`, `note` (1–10000 characters after trimming). Read back before retrying. | `mcpNotes`, `write` |
 | `delete_document_note` | `document_id`, `note_id`. Permanent removal. | `mcpNotes`, `delete` |
 
+The companion negotiates API versions via `/api/ui_settings/`. Allow the service account to view UI settings as well as documents. Access to metadata for search results requires the corresponding read permissions.
+
 Notes use the shared Paperless-ngx identity and bypass the local undo history. These scopes only gate the new MCP tools. Other interfaces retain their existing rights. The delete scope also permits document deletion. Avoid granting it for routine review. Files can be larger than the client accepts after base64 encoding. See the [release checklist](release-handoff.md) before considering a client migration.
 
 ### Companion management
