@@ -8,6 +8,7 @@ import { endpoint, mappedAccess, scopes as standardScopes } from './oauth.js';
 const settings = z.strictObject({
   persist: z.boolean().default(false),
   allowDelete: z.boolean().optional(),
+  accessTokenSeconds: z.number().int().min(300).max(900).optional(),
   origin: endpoint.refine((v) => new URL(v).origin === v),
   redirectUri: endpoint,
   clientId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
@@ -32,6 +33,7 @@ export async function embeddedOAuth(app: FastifyInstance, ctx: AppContext) {
   const resource = cfg.origin + '/mcp';
   const path = '/.well-known/oauth-protected-resource/mcp';
   const clientId = cfg.clientId;
+  const accessTokenTTL = cfg.accessTokenSeconds ?? 300;
   // Browsers also apply form-action to redirects after the consent POST.
   // Never interpolate user input or arbitrary path delimiters into a CSP directive.
   const callbackUrl = new URL(cfg.redirectUri);
@@ -42,7 +44,11 @@ export async function embeddedOAuth(app: FastifyInstance, ctx: AppContext) {
   const account = () => String(cfg.userId) + '.' + ctx.repos.users.byId(cfg.userId)?.token_version;
   const jwk = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ format: 'jwk' });
   // Preserve the existing storage namespace when the new optional grant is disabled.
-  const store = oauthStore(ctx, JSON.stringify({ ...cfg, allowDelete: cfg.allowDelete || undefined }), cfg.persist);
+  const store = oauthStore(ctx, JSON.stringify({
+    ...cfg,
+    allowDelete: cfg.allowDelete || undefined,
+    accessTokenSeconds: accessTokenTTL === 300 ? undefined : accessTokenTTL,
+  }), cfg.persist);
   app.addHook('onClose', async () => store.close());
   const provider = new Provider(cfg.origin, {
     adapter: store.adapter,
@@ -67,7 +73,7 @@ export async function embeddedOAuth(app: FastifyInstance, ctx: AppContext) {
     routes: { authorization: '/oauth/authorize', token: '/oauth/token', revocation: '/oauth/revoke', jwks: '/oauth/jwks' },
     pkce: { required: () => true },
     rotateRefreshToken: true,
-    ttl: { Session: 3600, Grant: 86400, AccessToken: 300, AuthorizationCode: 60, Interaction: 300, RefreshToken: 86400 },
+    ttl: { Session: 3600, Grant: 86400, AccessToken: accessTokenTTL, AuthorizationCode: 60, Interaction: 300, RefreshToken: 86400 },
     interactions: { url: (_c, i) => '/oauth/interaction/' + i.uid },
     features: {
       devInteractions: { enabled: false },
@@ -77,7 +83,7 @@ export async function embeddedOAuth(app: FastifyInstance, ctx: AppContext) {
         useGrantedResource: () => true,
         getResourceServerInfo: (_, uri) => {
           if (uri !== resource) throw new errors.InvalidTarget();
-          return { scope: scopes.join(' '), audience: resource, accessTokenTTL: 300, accessTokenFormat: 'opaque' };
+          return { scope: scopes.join(' '), audience: resource, accessTokenTTL, accessTokenFormat: 'opaque' };
         },
       },
     },

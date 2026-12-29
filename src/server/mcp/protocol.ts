@@ -71,7 +71,7 @@ export async function handleMessage(message: unknown, handle: MethodHandler): Pr
     return { jsonrpc: '2.0', id: m.id, result };
   } catch (err) {
     if (err instanceof RpcError) return { jsonrpc: '2.0', id: m.id, error: { code: err.code, message: err.message, ...(err.data !== undefined ? { data: err.data } : {}) } };
-    return { jsonrpc: '2.0', id: m.id, error: { code: RPC.internalError, message: err instanceof Error ? err.message : String(err) } };
+    return { jsonrpc: '2.0', id: m.id, error: { code: RPC.internalError, message: 'Internal MCP dispatch error' } };
   }
 }
 

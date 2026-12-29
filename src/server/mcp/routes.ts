@@ -121,7 +121,8 @@ export const mcpRoutes =
               })),
             };
           case 'tools/call': {
-            const name = String(params.name ?? '');
+            if (typeof params.name !== 'string') throw new RpcError(RPC.invalidParams, 'Expected a tool name');
+            const name = params.name;
             const tool = toolsFor(t).find((x) => x.name === name);
             if (!tool) throw new RpcError(RPC.invalidParams, `Unknown tool: ${name || '(none)'} – or the API key may not use it`);
             const started = Date.now();
@@ -151,6 +152,13 @@ export const mcpRoutes =
       }
       const answer = await handleMessage(body, handle);
       if (!answer) return reply.code(202).send();
+      // The reverse proxy can distinguish an RPC error from an upstream/client failure
+      // without recording tool arguments, response bodies, or credentials.
+      const failedTool = (answer.result as { isError?: boolean } | undefined)?.isError;
+      reply.header('X-Paperless-MCP-Outcome',
+        answer.error ? (answer.error.code === RPC.internalError ? 'internal-error' : 'rpc-error') :
+          failedTool ? 'tool-error' : 'ok');
+      if (answer.error?.code === RPC.internalError) log.warn('MCP dispatch failed (-32603)');
       if (modern) {
         if (answer.error?.code === RPC.methodNotFound) reply.code(404);
         if (answer.result) {

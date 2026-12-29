@@ -11,6 +11,7 @@ import { createHarness, type Harness } from '../helpers/appHarness.js';
 import { makePdf } from '../helpers/pdf.js';
 import { LocalBackend } from '../../src/server/archive/backend.js';
 import { SYSTEM_SCOPE, type ApiScope } from '../../src/server/access/scope.js';
+import { handleMessage } from '../../src/server/mcp/protocol.js';
 import { bridgeOptions, runBridge } from '../../src/server/mcp/bridge.mjs';
 
 let h: Harness;
@@ -164,6 +165,13 @@ describe('MCP server', () => {
     await c.close();
   });
 
+  it('distinguishes an internal dispatch failure without exposing the exception', async () => {
+    const response = await handleMessage({ jsonrpc: '2.0', id: 41, method: 'tools/call' }, async () => {
+      throw new Error('confidential test detail');
+    });
+    expect(response).toEqual({ jsonrpc: '2.0', id: 41, error: { code: -32603, message: 'Internal MCP dispatch error' } });
+  });
+
   it('discovers and invokes tools without a handshake and validates the mirrored headers before dispatch', async () => {
     const key = await newKey(['mcp', 'read']);
     const version = '2026-07-28';
@@ -186,7 +194,13 @@ describe('MCP server', () => {
     for (const header of [name, '=?base64?' + Buffer.from(name).toString('base64') + '?=']) {
       const result = await request('tools/call', params, {'mcp-name':header});
       expect(result.json().result).toMatchObject({resultType:'complete', structuredContent:{total:0}});
+      expect(result.headers['x-paperless-mcp-outcome']).toBe('ok');
     }
+    const badLimit = await request('tools/call', { name, arguments: { limit: 500 } }, { 'mcp-name': name });
+    expect(badLimit.headers['x-paperless-mcp-outcome']).toBe('tool-error');
+    const invalidName = await rpc(key, { jsonrpc: '2.0', id: 18, method: 'tools/call', params: { name: { toString: null } } });
+    expect(invalidName.json().error.code).toBe(-32602);
+    expect(invalidName.headers['x-paperless-mcp-outcome']).toBe('rpc-error');
     for (const headers of [{}, {'mcp-name':'upload_document'}, {'mcp-name':name,'mcp-method':'tools/list'}, {'mcp-name':name,'mcp-protocol-version':'2025-11-25'}]) {
       const res = await request('tools/call', params, headers);
       expect(res.statusCode).toBe(400);
@@ -868,6 +882,38 @@ describe('Paperless-ngx companion tools', () => {
       await c.close();
     }
   });
+  it('restarts a broken preview stream once and never returns partial bytes', async () => {
+    const c = await companionClient(['mcp', 'read', 'mcpFiles']);
+    try {
+      let reads = 0;
+      const truncated = {
+        status: 200,
+        body: Buffer.from('partial'),
+        headers: { 'Content-Type': 'image/webp', 'Content-Length': '4096', Connection: 'close' },
+      };
+      h.paperless.intercept = (r) => {
+        if (r.path.endsWith('/thumb/') && ++reads !== 2) return truncated;
+      };
+      const recovered = await call(c, 'get_document_thumbnail', { id: 42 });
+      expect(recovered.content[0]).toMatchObject({ type: 'image', data: Buffer.from('THUMB-42').toString('base64') });
+      expect(reads).toBe(2);
+      const broken = await call(c, 'get_document_thumbnail', { id: 42 });
+      expect(broken.isError).toBe(true);
+      expect(reads).toBe(4);
+      expect(JSON.stringify(broken)).not.toContain('partial');
+      h.paperless.intercept = (r) => {
+        if (r.path.endsWith('/thumb/')) {
+          reads++;
+          return { status: 403, body: {} };
+        }
+      };
+      expect((await call(c, 'get_document_thumbnail', { id: 42 })).isError).toBe(true);
+      expect(reads).toBe(5);
+    } finally {
+      await c.close();
+    }
+  });
+
   it('returns embedded originals, archive and preview, rejects non-images and oversized streams', async () => {
     const c = await companionClient(['mcp', 'read', 'mcpFiles']);
     try {

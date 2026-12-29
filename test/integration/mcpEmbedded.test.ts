@@ -22,6 +22,12 @@ it('keeps embedded OAuth disabled by default and rejects conflicting settings', 
         keyPrefix: 'abcd1234',
       }),
     );
+    const base = process.env.PAPERLESS_AI_MCP_EMBEDDED!;
+    for (const accessTokenSeconds of [0, 299, 900.5, 901, '900', null]) {
+      vi.stubEnv('PAPERLESS_AI_MCP_EMBEDDED', JSON.stringify({ ...JSON.parse(base), accessTokenSeconds }));
+      await expect(buildApp(h)).rejects.toThrow('Invalid or conflicting MCP OAuth configuration');
+    }
+    vi.stubEnv('PAPERLESS_AI_MCP_EMBEDDED', base);
     vi.stubEnv('PAPERLESS_AI_MCP_OAUTH', '{}');
     await expect(buildApp(h)).rejects.toThrow('Invalid or conflicting MCP OAuth configuration');
   } finally {

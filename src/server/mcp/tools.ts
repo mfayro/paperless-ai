@@ -149,7 +149,7 @@ const companion = ({ ctx }: Pick<ToolContext, 'ctx'>) => ctx.archiveMode() === '
 const reader = (t: Pick<ToolContext, 'ctx' | 'scope'>) => companion(t) && hasScope(t.scope, 'read');
 
 // Bound the actual stream even when Content-Length is absent or inaccurate.
-async function fileResult(t: ToolContext, doc: number, preview: boolean, original = false) {
+async function fileResult(t: ToolContext, doc: number, preview: boolean, original = false, restarted = false): Promise<BinaryResult> {
   const configured = Number(process.env.PAPERLESS_AI_MCP_MAX_DOWNLOAD_MB ?? '25');
   const max = (preview ? 2 : Number.isSafeInteger(configured) && configured >= 1 && configured <= 100 ? configured : 25) * 1024 * 1024;
   try {
@@ -157,6 +157,7 @@ async function fileResult(t: ToolContext, doc: number, preview: boolean, origina
       headers: { Accept: '*/*' },
       query: { original: original ? 'true' : undefined },
       responseType: 'response',
+      ...(restarted ? { retries: 0 } : {}),
       signal: t.signal,
     });
     if (!res.body) throw new ToolError('Empty file');
@@ -174,6 +175,12 @@ async function fileResult(t: ToolContext, doc: number, preview: boolean, origina
         if (length > max) throw new ToolError('File exceeds the MCP size limit');
         parts.push(Buffer.from(value));
       }
+    } catch (error) {
+      // The HTTP client's GET retries stop at the response headers. A reset during a
+      // preview body needs a new, independent read. Never retry a write or a policy failure.
+      if (preview && !restarted && !t.signal?.aborted && error instanceof TypeError && error.message === 'terminated')
+        return fileResult(t, doc, true, false, true);
+      throw error;
     } finally {
       await stream.cancel().catch(() => undefined);
     }

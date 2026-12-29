@@ -42,8 +42,9 @@ try {
   const fixture = process.env.DISPOSABLE_OAUTH === 'embedded' ? './oauth/embedded.mjs' : './oauth/fixture.mjs';
   const session = process.env.DISPOSABLE_OAUTH ? await (await import(fixture)).connect(h, grant, new URL(url).hostname) : null;
   try {
+    let sequence = 0;
     async function call(name: string, args: Record<string, unknown> = {}) {
-      const payload = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } };
+      const payload = { jsonrpc: '2.0', id: ++sequence, method: 'tools/call', params: { name, arguments: args } };
       const r = session
         ? await session.invoke(payload)
         : await h.inject({
@@ -52,7 +53,10 @@ try {
             headers: { authorization: 'Bearer ' + grant.key },
             payload,
           });
-      const result = r.json().result;
+      const response = r.json();
+      assert.equal(response.id, payload.id);
+      assert(!response.error, 'RPC error ' + response.error?.code + ' for ' + name);
+      const result = response.result;
       assert(r.statusCode === 200 && result && !result.isError, 'Tool failed: ' + name);
       return result;
     }
@@ -91,6 +95,16 @@ try {
     assert.equal((await call('search_documents', { page: 1, page_size: 1 })).structuredContent.total, 1);
     assert.equal((await call('search_documents', { inbox_only: true })).structuredContent.total, 0);
     console.log('Original, thumbnail, text and inbox exclusion passed');
+    if (process.env.DISPOSABLE_LONG_TOKEN === '1') {
+      const expected = (await call('get_document_thumbnail', { id })).content[0];
+      assert(expected.data && expected.mimeType.startsWith('image/'));
+      for (let i = 0; i < 12; i++) {
+        await Promise.all(Array.from({ length: 4 }, async (): Promise<void> => {
+          assert.deepEqual((await call('get_document_thumbnail', { id })).content[0], expected);
+        }));
+      }
+      console.log('48 concurrent thumbnail reads passed');
+    }
     const posted = await call('add_document_note', { document_id: id, note: 'Synthetic review' });
     assert.equal(posted.structuredContent.notes[0].note, 'Synthetic review');
     const notes = (await call('list_document_notes', { document_id: id })).structuredContent.notes;

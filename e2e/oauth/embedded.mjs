@@ -21,6 +21,7 @@ export async function connect(h, grant, host, renewalOnly = false) {
   h.ctx.repos.users.setPendingTotp(userId, secret);
   h.ctx.repos.users.enableTotp(userId, timeStep() - 2, []);
   const config = {
+    ...(renewalOnly !== true && process.env.DISPOSABLE_LONG_TOKEN === '1' ? { accessTokenSeconds: 900 } : {}),
     persist: true,
     allowDelete: process.env.DISPOSABLE_DELETE === '1',
     origin,
@@ -150,19 +151,69 @@ export async function connect(h, grant, host, renewalOnly = false) {
       return tokens;
     }
     const list = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
-    async function invoke(token, payload) {
+    async function invoke(token, payload, modernCall = false) {
+      const version = '2026-07-28';
+      const headers = { authorization: 'Bearer ' + token, 'content-type': 'application/json' };
+      if (modernCall) {
+        headers['mcp-protocol-version'] = version;
+        headers['mcp-method'] = payload.method;
+        headers['mcp-name'] = payload.params.name;
+        payload = { ...payload, params: { ...payload.params, _meta: {
+          'io.modelcontextprotocol/protocolVersion': version, 'io.modelcontextprotocol/clientCapabilities': {},
+        } } };
+      }
       const r = await fetch(resource, {
         method: 'POST',
         redirect: 'error',
-        headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+        headers,
         body: JSON.stringify(payload),
       });
+      if (modernCall && r.ok) assert.equal(r.headers.get('x-paperless-mcp-outcome'), 'ok');
       const obj = await r.json();
       return { statusCode: r.status, json: () => obj };
     }
     await authorize('mcp read', true);
     console.log('PASS browser sign-in with TOTP, origin protection and denial');
     await authorize('mcp read', false, true);
+    if (renewalOnly === 'burst') {
+      try {
+        // Simulate a client that refreshes five minutes before expiry. This is a model, not a client trace.
+        let pair = await authorize('mcp read mcpFiles');
+        let rotations = 0;
+        const lifetime = pair.expires_in;
+        assert.equal(lifetime, config.accessTokenSeconds ?? 300);
+        let deadline = Date.now() + lifetime * 1000;
+        for (let id = 1; id <= 44; id++) {
+          if (deadline - Date.now() <= 300_000) {
+            const next = await (await post(meta.token_endpoint, {
+              grant_type: 'refresh_token', refresh_token: pair.refresh_token, resource,
+            })).json();
+            assert(next.access_token && next.refresh_token && next.refresh_token !== pair.refresh_token);
+            assert.equal(next.expires_in, lifetime);
+            pair = next;
+            deadline = Date.now() + pair.expires_in * 1000;
+            rotations++;
+          }
+          const image = id % 2 === 0;
+          const response = await invoke(pair.access_token, {
+            jsonrpc: '2.0', id, method: 'tools/call',
+            params: { name: image ? 'get_document_thumbnail' : 'get_document', arguments: { id: 42 } },
+          }, true);
+          const rpc = response.json();
+          assert.equal(response.statusCode, 200);
+          assert.equal(rpc.id, id);
+          assert(!rpc.error && !rpc.result.isError && rpc.result.resultType === 'complete');
+          assert.equal(rpc.result.content[0].type, image ? 'image' : 'text');
+        }
+        console.log('Burst: access lifetime %d s, 44 calls, %d rotations', lifetime, rotations);
+        assert.equal(rotations, lifetime <= 300 ? 44 : 0);
+        assert((await post(meta.revocation_endpoint, { token: pair.refresh_token, token_type_hint: 'refresh_token' })).ok);
+        assert.equal((await invoke(pair.access_token, list)).statusCode, 401);
+        return;
+      } finally {
+        await close();
+      }
+    }
     if (renewalOnly) {
       try {
         assert(protectedMeta.scopes_supported.includes('offline_access'));
@@ -245,7 +296,7 @@ export async function connect(h, grant, host, renewalOnly = false) {
     assert(!tools.some((x) => x.name.startsWith('delete_')));
     console.log('PASS embedded OAuth with PKCE, read-only denial and rotated writer');
     return {
-      invoke: (payload) => invoke(renewed.access_token, payload),
+      invoke: (payload) => invoke(renewed.access_token, payload, true),
       close: async () => {
         try {
           assert((await post(meta.revocation_endpoint, { token: renewed.refresh_token, token_type_hint: 'refresh_token' })).ok);
