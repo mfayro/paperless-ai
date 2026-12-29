@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   perf:
+    if: github.repository == 'clusterzx/paperless-ai'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:

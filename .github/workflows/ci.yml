@@ -43,3 +43,16 @@ jobs:
           name: playwright-report
           path: test-results/
           retention-days: 7
+
+  companion-image:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.repository != 'clusterzx/paperless-ai'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build a local CPU image and check isolated startup
+        run: sh scripts/check-cpu-image.sh
