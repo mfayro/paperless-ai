@@ -14,7 +14,7 @@ export async function connect(h, grant, host, renewalOnly = false) {
   const tls = { key: fs.readFileSync(process.env.DISPOSABLE_TLS_KEY), cert: fs.readFileSync(process.env.NODE_EXTRA_CA_CERTS) };
   const origin = 'https://' + host + ':18474',
     resource = origin + '/mcp',
-    redirectUri = origin + '/test-callback',
+    redirectUri = 'https://' + host + ':18475/test-callback',
     clientId = 'local-test';
   const userId = h.ctx.repos.users.byUsername(TEST_USER).id;
   const secret = newTotpSecret();
@@ -29,10 +29,11 @@ export async function connect(h, grant, host, renewalOnly = false) {
     keyId: grant.id,
     keyPrefix: h.ctx.repos.apiKeys.get(grant.id).prefix,
   };
-  let app, server, browser;
+  let app, server, browser, receiver;
   const close = async () => {
     delete process.env.PAPERLESS_AI_MCP_EMBEDDED;
     await browser?.close();
+    receiver?.close();
     server?.close();
     await app?.close();
   };
@@ -43,6 +44,8 @@ export async function connect(h, grant, host, renewalOnly = false) {
     await app.ready();
     server = https.createServer(tls, (req, res) => app.server.emit('request', req, res)).listen(18474, host);
     await once(server, 'listening');
+    receiver = https.createServer(tls, (_req, res) => res.end('callback')).listen(18475, host);
+    await once(receiver, 'listening');
     const meta = await (await fetch(origin + '/.well-known/oauth-authorization-server')).json();
     assert(
       meta.issuer === origin &&
@@ -57,10 +60,14 @@ export async function connect(h, grant, host, renewalOnly = false) {
     browser = await chromium.launch({ args: ['--ignore-certificate-errors-spki-list=' + pin] });
     const page = await browser.newPage({ serviceWorkers: 'block' });
     page.setDefaultTimeout(7000);
+    page.on('response', (response) => {
+      if (response.status() === 200 && new URL(response.url()).pathname.startsWith('/oauth/interaction/'))
+        assert(response.headers()['content-security-policy']?.endsWith("form-action 'self' " + redirectUri));
+    });
     await page.route('**/*', (route) => {
       const url = new URL(route.request().url());
+      if (url.origin + url.pathname === redirectUri) return route.continue();
       if (url.origin !== origin) return route.abort();
-      if (url.pathname === '/test-callback') return route.fulfill({ body: 'callback', contentType: 'text/plain' });
       return route.continue();
     });
     const random = () => randomBytes(32).toString('base64url');

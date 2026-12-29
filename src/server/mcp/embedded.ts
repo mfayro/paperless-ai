@@ -30,6 +30,12 @@ export async function embeddedOAuth(app: FastifyInstance, ctx: AppContext) {
   const resource = cfg.origin + '/mcp';
   const path = '/.well-known/oauth-protected-resource/mcp';
   const clientId = cfg.clientId;
+  // Browsers also apply form-action to redirects after the consent POST.
+  // Never interpolate user input or arbitrary path delimiters into a CSP directive.
+  const callbackUrl = new URL(cfg.redirectUri);
+  if (!/^https:\/\/[a-zA-Z0-9.\-:[\]]+$/.test(callbackUrl.origin))
+    throw new Error('Invalid callback origin');
+  const callbackSource = callbackUrl.origin + callbackUrl.pathname.replace(/;/g, '%3B').replace(/,/g, '%2C');
   const access = (scope: string) => (ctx.archiveMode() === 'paperless' ? mappedAccess(ctx, cfg, scope) : null);
   const account = () => String(cfg.userId) + '.' + ctx.repos.users.byId(cfg.userId)?.token_version;
   const jwk = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ format: 'jwk' });
@@ -152,7 +158,7 @@ export async function embeddedOAuth(app: FastifyInstance, ctx: AppContext) {
         reply
           .header('Cache-Control', 'no-store')
           .header('Referrer-Policy', 'same-origin')
-          .header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+          .header('Content-Security-Policy', `default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' ${callbackSource}`);
         if (!secure(req)) return reply.code(404).send();
         const uid = (req.params as { uid: string }).uid;
         if (!/^[a-zA-Z0-9_-]+$/.test(uid)) return reply.code(400).send();
