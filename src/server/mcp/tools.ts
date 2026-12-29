@@ -124,9 +124,154 @@ async function documentOf(t: ToolContext, id: number): Promise<ArchiveDocument> 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
 const id = z.number().int().positive();
 
+type BinaryBlock =
+  | { type: 'image'; data: string; mimeType: string }
+  | { type: 'resource'; resource: { uri: string; mimeType: string; blob: string } };
+
+class BinaryResult {
+  constructor(readonly block: BinaryBlock) {}
+}
+
+const companion = ({ ctx }: Pick<ToolContext, 'ctx'>) => ctx.archiveMode() === 'paperless' && ctx.paperlessConfigured();
+const reader = (t: Pick<ToolContext, 'ctx' | 'scope'>) => companion(t) && hasScope(t.scope, 'read');
+
+// Bound the actual stream even when Content-Length is absent or inaccurate.
+async function fileResult(t: ToolContext, doc: number, preview: boolean, original = false) {
+  const max = (preview ? 2 : 25) * 1024 * 1024;
+  try {
+    const res = await t.ctx.paperless().req<Response>(`/documents/${doc}/${preview ? 'thumb' : 'download'}/`, {
+      headers: { Accept: '*/*' },
+      query: { original: original ? 'true' : undefined },
+      responseType: 'response',
+      signal: t.signal,
+    });
+    if (!res.body) throw new ToolError('Empty file');
+    const stream = res.body.getReader();
+    const parts: Buffer[] = [];
+    let length = 0;
+    const mimeType = res.headers.get('content-type')?.split(';')[0].trim().toLowerCase() || 'application/octet-stream';
+    try {
+      if (preview && !['image/png', 'image/jpeg', 'image/webp'].includes(mimeType)) throw new ToolError('Invalid thumbnail type');
+      if (Number(res.headers.get('content-length')) > max) throw new ToolError('File exceeds the MCP size limit');
+      for (;;) {
+        const { done, value } = await stream.read();
+        if (done) break;
+        length += value.byteLength;
+        if (length > max) throw new ToolError('File exceeds the MCP size limit');
+        parts.push(Buffer.from(value));
+      }
+    } finally {
+      await stream.cancel().catch(() => undefined);
+    }
+    if (!length) throw new ToolError('Empty file');
+    const data = Buffer.concat(parts).toString('base64');
+    return new BinaryResult(
+      preview
+        ? { type: 'image', mimeType, data }
+        : {
+            type: 'resource',
+            resource: { uri: `paperless://documents/${doc}/${original ? 'original' : 'archive'}`, mimeType, blob: data },
+          },
+    );
+  } catch (err) {
+    if (err instanceof ToolError) throw err;
+    throw new ToolError('File unavailable');
+  }
+}
+
+async function documentNotes(t: ToolContext, document_id: number, action?: { note: string } | { note_id: number }) {
+  const client = t.ctx.paperless();
+  const path = `/documents/${document_id}/notes/`;
+  try {
+    if (action && 'note_id' in action) {
+      await client.req(path, { method: 'DELETE', query: { id: action.note_id }, signal: t.signal });
+      return { document_id, note_id: action.note_id, deleted: true };
+    }
+    const notes = await client.req<unknown>(path, { method: action ? 'POST' : 'GET', body: action, signal: t.signal });
+    return { document_id, notes: z.array(z.object({ id, note: z.string(), created: z.string().optional() })).parse(notes) };
+  } catch {
+    throw new ToolError('Note request failed. Check existing notes before retrying a change.');
+  }
+}
+
 // ---------------------------------------------------------------- tools
 
 export const TOOLS: ToolDef[] = [
+  define({
+    name: 'get_document_content',
+    title: 'Read document text',
+    description: 'Page through OCR text with next_offset.',
+    scope: 'read',
+    available: companion,
+    input: z.object({ id, offset: z.number().int().nonnegative().default(0), max_length: id.max(100000).default(20000) }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    async run(args, t) {
+      const doc = await documentOf(t, args.id);
+      const text = doc.content ?? '';
+      const offset = Math.min(args.offset, text.length);
+      const end = Math.min(text.length, offset + args.max_length);
+      return {
+        id: doc.id,
+        title: doc.title,
+        total_length: text.length,
+        offset,
+        truncated: end < text.length,
+        next_offset: end < text.length ? end : undefined,
+        content: text.slice(offset, end),
+      };
+    },
+  }),
+  define({
+    name: 'download_document',
+    title: 'Download document',
+    description: 'Return the archived file or request the original upload. Maximum 25 MiB.',
+    scope: 'mcpFiles',
+    available: reader,
+    input: z.object({ id, original: z.boolean().default(false) }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    run: ({ id, original }, t) => fileResult(t, id, false, original),
+  }),
+  define({
+    name: 'get_document_thumbnail',
+    title: 'Preview document',
+    description: 'First page preview, up to 2 MiB.',
+    scope: 'mcpFiles',
+    available: reader,
+    input: z.object({ id }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    run: ({ id }, t) => fileResult(t, id, true),
+  }),
+  define({
+    name: 'list_document_notes',
+    title: 'List notes',
+    description: 'Read the notes of one document.',
+    scope: 'mcpNotes',
+    available: reader,
+    input: z.object({ document_id: id }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    run: ({ document_id }, t) => documentNotes(t, document_id),
+  }),
+  define({
+    name: 'add_document_note',
+    title: 'Add note',
+    description: 'Append one note. Check existing notes first to avoid duplicates.',
+    scope: 'mcpNotes',
+    available: (t) => reader(t) && hasScope(t.scope, 'write'),
+    input: z.object({ document_id: id, note: z.string().trim().min(1).max(10000) }),
+    annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: false, idempotentHint: false },
+    run: ({ document_id, note }, t) => documentNotes(t, document_id, { note }),
+  }),
+  define({
+    name: 'delete_document_note',
+    title: 'Delete note',
+    description: 'Permanently remove the specified note.',
+    scope: 'mcpNotes',
+    available: (t) => reader(t) && hasScope(t.scope, 'delete'),
+    input: z.object({ document_id: id, note_id: id }),
+    annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true },
+    run: ({ document_id, note_id }, t) => documentNotes(t, document_id, { note_id }),
+  }),
+
   define({
     name: 'search_documents',
     title: 'Search documents',
@@ -486,8 +631,16 @@ export function inputSchema(tool: ToolDef): Record<string, unknown> {
   return schema;
 }
 
-/** Run a tool: its result as MCP content (text with the JSON, and the JSON as structured content). */
-export async function callTool(tool: ToolDef, args: unknown, t: ToolContext): Promise<{ content: { type: 'text'; text: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean }> {
+/** Run a tool: return native MCP binary content or JSON with its text fallback. */
+export async function callTool(
+  tool: ToolDef,
+  args: unknown,
+  t: ToolContext,
+): Promise<{
+  content: ({ type: 'text'; text: string } | BinaryBlock)[];
+  structuredContent?: Record<string, unknown>;
+  isError?: boolean;
+}> {
   const parsed = tool.input.safeParse(args ?? {});
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ');
@@ -495,10 +648,10 @@ export async function callTool(tool: ToolDef, args: unknown, t: ToolContext): Pr
   }
   try {
     const result = (await tool.run(parsed.data, t)) as Record<string, unknown>;
+    if (result instanceof BinaryResult) return { content: [result.block] };
     return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }], structuredContent: result };
   } catch (err) {
     const message = err instanceof ToolError ? err.message : describeError(err);
     return { content: [{ type: 'text', text: message }], isError: true };
   }
 }
-

@@ -62,7 +62,22 @@ The agent only sees the tools its key may use.
 | `delete_document` | Into the trash | Delete documents |
 | `upload_document` | Add a file (base64), with the AI analysis | Upload documents |
 
-Every change appears in the change log of the document under the key's user and can be undone there. `ask_documents` and `find_similar_passages` need *Ask your archive* to be switched on.
+Changes made through the standard document tools appear in the change log of the document under the key's user and can be undone there. `ask_documents` and `find_similar_passages` need *Ask your archive* to be switched on.
+
+### Additional companion tools in this fork
+
+These tools require a configured Paperless-ngx backend, a personal key with `mcp` and `read`, and the extra permissions below. Only administrators can issue keys with `mcpFiles` or `mcpNotes`. Neither is selected by a preset. After changing keys refresh tool discovery in the client.
+
+| Tool | Input and output | Extra scopes |
+| --- | --- | --- |
+| `get_document_content` | `id`, optional `offset` and `max_length` (1–100000, default 20000). Follow `next_offset` while truncated. | None |
+| `download_document` | `id`, optional `original` (default false). Embedded MCP resource, up to 25 MiB. | `mcpFiles` |
+| `get_document_thumbnail` | `id`. Native MCP image up to 2 MiB (PNG, JPEG or WebP). | `mcpFiles` |
+| `list_document_notes` | `document_id`. Returns note IDs, text and creation time when present. | `mcpNotes` |
+| `add_document_note` | `document_id`, `note` (1–10000 characters after trimming). Read back before retrying. | `mcpNotes`, `write` |
+| `delete_document_note` | `document_id`, `note_id`. Permanent removal. | `mcpNotes`, `delete` |
+
+Notes use the shared Paperless-ngx identity and bypass the local undo history. These scopes only gate the new MCP tools. Other interfaces retain their existing rights. The delete scope also permits document deletion. Avoid granting it for routine review. Files can be larger than the client accepts after base64 encoding. See the [release checklist](release-handoff.md) before considering a client migration.
 
 ## Permissions of API keys
 

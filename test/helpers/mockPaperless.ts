@@ -404,9 +404,22 @@ export class MockPaperless {
         archive_size: doc.archive?.length ?? null,
       });
     }
-    if ((m = /^\/api\/documents\/(\d+)\/notes\/$/.exec(path)) && record.method === 'GET') {
+    if ((m = /^\/api\/documents\/(\d+)\/notes\/$/.exec(path))) {
       const doc = this.docs.get(Number(m[1]));
       if (!doc) return send(404, { detail: 'Not found.' });
+      if (record.method === 'POST') {
+        doc.notes.push({
+          id: 1 + Math.max(0, ...doc.notes.map((n) => n.id)),
+          note: (body as { note: string }).note,
+          user: 1,
+          created: new Date().toISOString(),
+        });
+      } else if (record.method === 'DELETE') {
+        const index = doc.notes.findIndex((n) => n.id === Number(q.get('id')));
+        if (index < 0) return send(404, {});
+        doc.notes.splice(index, 1);
+        return send(204, undefined);
+      }
       return send(200, doc.notes);
     }
     if (path === '/api/users/' && record.method === 'GET') {

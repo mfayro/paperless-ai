@@ -43,6 +43,8 @@ const SCOPE_LABEL: Record<ApiScope, string> = {
   metadata: t('Manage labels'),
   upload: t('Upload documents'),
   chat: t('Ask & chat'),
+  mcpFiles: t('MCP files'),
+  mcpNotes: t('MCP notes'),
   mcp: t('MCP (AI agents)'),
   webhook: t('Webhook (queue processing)'),
   ocr: t('OCR API'),
@@ -56,6 +58,8 @@ const SCOPE_HINT: Record<ApiScope, string> = {
   metadata: t('Create, rename, merge and delete tags, correspondents, types and fields'),
   upload: t('Add documents and new file versions'),
   chat: t('Ask the AI about documents, search by meaning'),
+  mcpFiles: t('Paperless-ngx downloads and thumbnails with MCP and read permission'),
+  mcpNotes: t('Paperless-ngx notes with MCP and read permission, plus write to add or delete to remove'),
   mcp: t('Use the MCP server – its tools follow the permissions above'),
   webhook: t('The document webhook'),
   ocr: t('Send files to be read: Paperless-ngx remote OCR, other apps – nothing else'),
@@ -64,7 +68,7 @@ const SCOPE_HINT: Record<ApiScope, string> = {
 
 const SCOPE_GROUPS: { label: string; scopes: ApiScope[] }[] = [
   { label: t('Documents'), scopes: ['read', 'write', 'delete', 'metadata', 'upload'] },
-  { label: t('AI and integrations'), scopes: ['chat', 'mcp', 'webhook', 'ocr'] },
+  { label: t('AI and integrations'), scopes: ['chat', 'mcp', 'mcpFiles', 'mcpNotes', 'webhook', 'ocr'] },
   { label: t('Administration'), scopes: ['admin'] },
 ];
 
@@ -648,7 +652,7 @@ function NewKeyModal({
                 ))}
               </div>
               {SCOPE_GROUPS.map((g) => {
-                const shown = g.scopes.filter((s) => API_SCOPES.includes(s) && (s !== 'admin' || isAdmin));
+                const shown = g.scopes.filter((s) => API_SCOPES.includes(s) && (isAdmin || !['admin', 'mcpFiles', 'mcpNotes'].includes(s)));
                 if (!shown.length) return null;
                 return (
                   <div key={g.label}>

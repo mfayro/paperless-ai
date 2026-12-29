@@ -356,3 +356,102 @@ describe('finer API key permissions', () => {
     expect((await h.inject({ method: 'POST', url: '/api/tags', headers: curator, payload: { name: 'Neu' } })).statusCode).toBe(200);
   });
 });
+
+describe('Paperless-ngx companion tools', () => {
+  async function companionClient(scopes: ApiScope[]) {
+    await h.close();
+    h = await createHarness({ archive: 'paperless' });
+    cookie = await h.login();
+    h.paperless.addDocument({
+      id: 42,
+      content: 'abcdef',
+      file: { data: Buffer.from('source'), contentType: 'text/plain' },
+      archive: Buffer.from('archive'),
+    });
+    return connect(await listen(), await newKey(scopes));
+  }
+  it('paginates text without granting notes or file access to existing keys', async () => {
+    const c = await companionClient(['mcp', 'read', 'write', 'delete']);
+    try {
+      expect((await call(c, 'get_document_content', { id: 42, offset: 2, max_length: 2 })).structuredContent).toMatchObject({
+        content: 'cd',
+        next_offset: 4,
+        total_length: 6,
+      });
+      for (const name of [
+        'list_document_notes',
+        'add_document_note',
+        'delete_document_note',
+        'download_document',
+        'get_document_thumbnail',
+      ]) {
+        await expect(c.callTool({ name, arguments: { id: 42, document_id: 42 } })).rejects.toThrow(/Unknown tool/);
+      }
+    } finally {
+      await c.close();
+    }
+  });
+  it('returns embedded originals, archive and preview, rejects non-images and oversized streams', async () => {
+    const c = await companionClient(['mcp', 'read', 'mcpFiles']);
+    try {
+      for (const original of [true, false]) {
+        expect((await call(c, 'download_document', { id: 42, original })).content[0]).toMatchObject({
+          type: 'resource',
+          resource: { blob: Buffer.from(original ? 'source' : 'archive').toString('base64') },
+        });
+      }
+      expect((await call(c, 'get_document_thumbnail', { id: 42 })).content[0]).toMatchObject({
+        type: 'image',
+        mimeType: 'image/webp',
+      });
+      h.paperless.thumbContentType = 'text/html';
+      expect((await call(c, 'get_document_thumbnail', { id: 42 })).isError).toBe(true);
+      h.paperless.addDocument({ id: 43, archive: Buffer.alloc(25 * 1024 * 1024 + 1) });
+      expect((await call(c, 'download_document', { id: 43 })).isError).toBe(true);
+      expect((await call(c, 'download_document', { id: 404 })).isError).toBe(true);
+    } finally {
+      await c.close();
+    }
+  });
+  it('requires write and delete separately and changes only the requested note', async () => {
+    const c = await companionClient(['mcp', 'read', 'mcpNotes', 'write']);
+    const args = { document_id: 42 };
+    try {
+      expect((await call(c, 'add_document_note', { ...args, note: '  ' })).isError).toBe(true);
+      expect((await call(c, 'add_document_note', { ...args, note: ' Test ' })).structuredContent).toMatchObject({
+        notes: [{ id: 1, note: 'Test' }],
+      });
+      await expect(c.callTool({ name: 'delete_document_note', arguments: { ...args, note_id: 1 } })).rejects.toThrow(
+        /Unknown tool/,
+      );
+    } finally {
+      await c.close();
+    }
+    const d = await connect(
+      `http://127.0.0.1:${(h.app.server.address() as AddressInfo).port}`,
+      await newKey(['mcp', 'read', 'mcpNotes', 'delete']),
+    );
+    try {
+      await expect(d.callTool({ name: 'add_document_note', arguments: { ...args, note: 'bad' } })).rejects.toThrow(
+        /Unknown tool/,
+      );
+      expect((await call(d, 'delete_document_note', { ...args, note_id: 2 })).isError).toBe(true);
+      expect((await call(d, 'list_document_notes', args)).structuredContent).toMatchObject({ notes: [{ note: 'Test' }] });
+      expect((await call(d, 'delete_document_note', { ...args, note_id: 1 })).structuredContent).toMatchObject({ deleted: true });
+      expect((await call(d, 'list_document_notes', args)).structuredContent).toMatchObject({ notes: [] });
+    } finally {
+      await d.close();
+    }
+  });
+  it('keeps companion file and note tools unavailable without read permission', async () => {
+    const c = await companionClient(['mcp', 'mcpFiles', 'mcpNotes', 'write', 'delete']);
+    try {
+      const names = (await c.listTools()).tools.map((tool) => tool.name);
+      expect(names.filter((name) => /note|thumbnail|download|content/.test(name))).toEqual([]);
+      await expect(c.callTool({ name: 'add_document_note', arguments: { document_id: 42, note: 'blocked' } })).rejects.toThrow(/Unknown tool/);
+    } finally {
+      await c.close();
+    }
+  });
+
+});

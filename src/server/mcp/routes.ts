@@ -117,7 +117,7 @@ export const mcpRoutes =
             if (!tool) throw new RpcError(RPC.invalidParams, `Unknown tool: ${name || '(none)'} – or the API key may not use it`);
             const started = Date.now();
             const result = await callTool(tool, params.arguments, t);
-            log.info(`MCP ${name} by ${actorName(scope)}: ${result.isError ? `error – ${result.content[0]?.text.slice(0, 200)}` : 'ok'} (${Date.now() - started} ms)`);
+            log.info(`MCP ${name} by ${actorName(scope)}: ${result.isError ? `error` : 'ok'} (${Date.now() - started} ms)`);
             return result;
           }
           // Nothing of these here – empty lists, so clients that ask anyway are content.
