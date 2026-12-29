@@ -327,6 +327,7 @@ export async function newLabels(
 }
 
 export interface ApplyMeta {
+  requireAllFields?: boolean;
   source: string;
   /** Who applies the change (default: the AI for automatic sources, the system otherwise). */
   origin?: ChangeOrigin;
@@ -353,7 +354,7 @@ export async function applyPlannedUpdate(ctx: AppContext, doc: ArchiveDocument, 
       updated = await backend.updateDocument(doc.id, plan.patch, origin);
     } catch (err) {
       // One unacceptable custom field value must not cost the title, tags and correspondent.
-      if (!withoutRejectedCustomFields(err, plan)) throw err;
+      if (info.requireAllFields || !withoutRejectedCustomFields(err, plan)) throw err;
       updated = Object.keys(plan.patch).length ? await backend.updateDocument(doc.id, plan.patch, origin) : doc;
     }
   }

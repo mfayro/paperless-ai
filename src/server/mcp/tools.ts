@@ -3,6 +3,7 @@
  * scope (read, write, delete, metadata, upload, chat). They go through the same code as the web
  * interface – the libraries and roles of the key's user apply to every document.
  */
+import {editCompanion,editInput,uploadCompanion,uploadInput} from './companionWrites.js';
 import { companionFilters, companionTools } from './companion.js';
 import { z } from 'zod';
 import type { AppContext } from '../context.js';
@@ -40,6 +41,7 @@ export interface ToolDef<S extends z.ZodType = z.ZodType> {
   description: string;
   /** The API key scope the tool needs (besides `mcp`). */
   scope: ApiScope;
+  required?: ApiScope[];
   /** Also needed for the tool to be offered at all (e.g. the AI chat being switched on). */
   available?: (t: Pick<ToolContext, 'ctx' | 'rag' | 'scope'>) => boolean;
   input: S;
@@ -291,6 +293,7 @@ export const TOOLS: ToolDef[] = [
     title: 'Add note',
     description: 'Append one note. Check existing notes first to avoid duplicates.',
     scope: 'mcpNotes',
+    required: ['write'],
     available: (t) => reader(t) && hasScope(t.scope, 'write'),
     input: z.object({ document_id: id, note: z.string().trim().min(1).max(10000) }),
     annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: false, idempotentHint: false },
@@ -301,6 +304,7 @@ export const TOOLS: ToolDef[] = [
     title: 'Delete note',
     description: 'Permanently remove the specified note.',
     scope: 'mcpNotes',
+    required: ['delete'],
     available: (t) => reader(t) && hasScope(t.scope, 'delete'),
     input: z.object({ document_id: id, note_id: id }),
     annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true },
@@ -683,10 +687,28 @@ export function toolsFor(t: Pick<ToolContext, 'ctx' | 'rag' | 'scope'>): ToolDef
   return TOOLS.filter((tool) => hasScope(t.scope, tool.scope) && (!tool.available || tool.available(t)))
     .map((tool) => {
       if (tool.name === 'search_documents') return { ...tool, input: companion(t) ? companionSearch : builtinSearch };
-      // Never silently drop a companion client's requested write options.
-      if (companion(t) && (tool.name === 'update_document' || tool.name === 'upload_document') && tool.input instanceof z.ZodObject) {
-        return { ...tool, input: tool.input.strict() };
-      }
+      if (!companion(t)) return tool;
+      if (tool.name === 'update_document') return define({
+        ...tool, input: editInput,
+        annotations: { ...tool.annotations, destructiveHint: true, idempotentHint: false },
+        description: 'Edit a document. Resolve labels by name or ID. Use clear explicitly. Creating labels requires create_missing_metadata, metadata and mcpManage. Storage paths must exist.',
+        run: async (a, context) => {
+          const { changed, updated } = await editCompanion(a, context);
+          const names = await namesFor(context);
+          return {
+            id: updated.id, changed,
+            document: {
+              ...summary(updated, names, context.ctx),
+              storage_path: updated.storage_path,
+              custom_fields: customFieldValues(updated, names),
+            },
+          };
+        },
+      });
+      if (tool.name === 'upload_document') return define({
+        ...tool, input: uploadInput, run: uploadCompanion,
+        description: 'Send exactly one file_name or filename and one text_content or content_base64. file_name waits by default, filename forwards by default. Waiting requires read and mcpManage. Analysis follows the server schedule. Check task status before retrying.',
+      });
       return tool;
     });
 }

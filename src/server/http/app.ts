@@ -387,7 +387,7 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
       });
     }
   }
-  await app.register(mcpRoutes(services));
+  await app.register(mcpRoutes(services, Boolean(oauth)));
   await app.register(backupRoutes(services));
 
   // Web UI (single page app)

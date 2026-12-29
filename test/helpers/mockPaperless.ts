@@ -443,6 +443,9 @@ export class MockPaperless {
         correspondent: form.get('correspondent') ? Number(form.get('correspondent')) : null,
         document_type: form.get('document_type') ? Number(form.get('document_type')) : null,
         created: form.get('created') ? String(form.get('created')).slice(0, 10) : undefined,
+        storage_path: form.has('storage_path') ? Number(form.get('storage_path')) : null,
+        archive_serial_number: form.has('archive_serial_number') ? Number(form.get('archive_serial_number')) : null,
+        custom_fields: Object.entries(JSON.parse(String(form.get('custom_fields') ?? '{}'))).map(([field, value]) => ({ field: Number(field), value })),
         original_file_name: name,
         file: { data, contentType: file.type || 'application/pdf' },
       });

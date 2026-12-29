@@ -1,3 +1,5 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { expect, it, vi } from 'vitest';
 import { generateKeyPair, exportJWK, SignJWT } from 'jose';
 import { createHarness } from '../helpers/appHarness.js';
@@ -62,9 +64,13 @@ it('binds MCP bearer access to a single subject, client, audience and live grant
           resource: cfg.resource,
           authorization_servers: [cfg.issuer],
         });
+      h.paperless.addDocument({ id: 42, content: 'Testinhalt' });
       const valid = await sign();
       const res = await list(valid);
       expect(res.statusCode, res.body).toBe(200);
+      expect(res.json().result.tools).toContainEqual(expect.objectContaining({
+        name: 'list_document_notes', _meta: { securitySchemes: [{ type: 'oauth2', scopes: ['mcp', 'read', 'mcpNotes'] }] },
+      }));
       const names = res.json().result.tools.map((x: { name: string }) => x.name);
       expect(names).toContain('list_document_notes');
       expect(names).not.toContain('delete_document_note');
@@ -100,6 +106,19 @@ it('binds MCP bearer access to a single subject, client, audience and live grant
       const updated = (await list(refreshed)).json().result.tools.map((x: { name: string }) => x.name);
       expect(updated).toContain('add_document_note');
       expect(updated).not.toContain('delete_document_note');
+      const address = await app.listen({ host: '127.0.0.1', port: 0 });
+      const client = new Client({ name: 'synthetic-oauth-client', version: '1' });
+      try {
+        await client.connect(new StreamableHTTPClientTransport(new URL(address + '/mcp'), {
+          requestInit: { headers: { Authorization: 'Bearer ' + valid } },
+        }));
+        const read = await client.callTool({ name: 'get_document_content', arguments: { id: 42, max_length: 4 } });
+        expect(read.structuredContent).toMatchObject({ content: 'Test', next_offset: 4 });
+        await expect(client.callTool({ name: 'add_document_note', arguments: { document_id: 42, note: 'blocked' } })).rejects.toThrow(/Unknown tool/);
+        expect(h.paperless.calls('POST', '/api/documents/42/notes/')).toHaveLength(0);
+      } finally {
+        await client.close();
+      }
       expect((await list(grant.key)).statusCode).toBe(200);
       h.ctx.repos.apiKeys.revoke(grant.id);
       expect((await list(valid)).statusCode).toBe(401);

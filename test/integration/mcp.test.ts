@@ -376,6 +376,131 @@ describe('Paperless-ngx companion tools', () => {
     });
     return connect(await listen(), await newKey(scopes));
   }
+  it('offers all 93 requested input names across 18 companion tools', async () => {
+    const c = await companionClient([
+      'mcp',
+      'read',
+      'write',
+      'mcpManage',
+      'mcpFiles',
+      'mcpNotes',
+      'metadata',
+      'upload',
+      'delete',
+    ]);
+    try {
+      const tools = (await c.listTools()).tools;
+      const expected = {
+        add_document_note: ['document_id', 'note'],
+        bulk_edit_documents: [
+          'action',
+          'add_tags',
+          'create_missing_metadata',
+          'document_ids',
+          'remove_tags',
+          'value',
+        ],
+        create_metadata: [
+          'case_insensitive',
+          'color',
+          'data_type',
+          'is_inbox_tag',
+          'kind',
+          'match',
+          'matching_algorithm',
+          'name',
+          'parent_tag',
+          'path',
+          'select_options',
+        ],
+        delete_document: ['id'],
+        delete_document_note: ['document_id', 'note_id'],
+        delete_metadata: ['item', 'kind'],
+        download_document: ['id', 'original'],
+        get_document: ['id', 'include_content'],
+        get_document_content: ['id', 'max_length', 'offset'],
+        get_document_thumbnail: ['id'],
+        get_instance_info: [],
+        get_task_status: ['task_id'],
+        list_document_notes: ['document_id'],
+        list_metadata: ['kind', 'name_contains'],
+        search_documents: [
+          'added_from',
+          'added_to',
+          'any_tags',
+          'archive_serial_number',
+          'correspondent',
+          'created_from',
+          'created_to',
+          'document_type',
+          'exclude_tags',
+          'inbox_only',
+          'page',
+          'page_size',
+          'query',
+          'similar_to_document_id',
+          'sort',
+          'storage_path',
+          'tags',
+          'title_contains',
+        ],
+        update_document: [
+          'add_tags',
+          'archive_serial_number',
+          'clear',
+          'correspondent',
+          'create_missing_metadata',
+          'created',
+          'custom_fields',
+          'document_type',
+          'id',
+          'remove_custom_fields',
+          'remove_tags',
+          'storage_path',
+          'tags',
+          'title',
+        ],
+        update_metadata: [
+          'case_insensitive',
+          'color',
+          'is_inbox_tag',
+          'item',
+          'kind',
+          'match',
+          'matching_algorithm',
+          'new_name',
+          'parent_tag',
+          'path',
+          'select_options',
+        ],
+        upload_document: [
+          'archive_serial_number',
+          'content_base64',
+          'correspondent',
+          'create_missing_metadata',
+          'created',
+          'custom_fields',
+          'document_type',
+          'file_name',
+          'storage_path',
+          'tags',
+          'text_content',
+          'timeout_seconds',
+          'title',
+          'wait_for_completion',
+        ],
+      };
+      for (const [name, keys] of Object.entries(expected)) {
+        const tool = tools.find((t) => t.name === name);
+        const fields = Object.keys(tool?.inputSchema.properties ?? {});
+        expect(fields).toEqual(expect.arrayContaining(keys));
+        expect(tool).toBeDefined();
+      }
+    } finally {
+      await c.close();
+    }
+  });
+
   it('combines exact filters across pages and rejects ambiguous or invalid references before listing', async () => {
     const c = await companionClient(['mcp', 'read']);
     try {
@@ -411,14 +536,86 @@ describe('Paperless-ngx companion tools', () => {
     }
   });
 
+  it('updates paths, removes fields and refuses partial writes on invalid fields', async () => {
+    const c = await companionClient(['mcp', 'read', 'write']);
+    try {
+      h.paperless.addStoragePath('Shelf', 9);
+      const field = h.paperless.addCustomField('Code', 'string');
+      const edit = (args: Record<string, unknown>) => call(c, 'update_document', { id: 42, ...args });
+      expect((await edit({ storage_path: 'Shelf', custom_fields: { Code: 'ok' } })).isError).toBeFalsy();
+      expect(h.paperless.docs.get(42)).toMatchObject({ storage_path: 9, custom_fields: [{ field: field.id, value: 'ok' }] });
+      expect((await edit({ clear: ['storage_path'], remove_custom_fields: [String(field.id)] })).isError).toBeFalsy();
+      expect(h.paperless.docs.get(42)).toMatchObject({ storage_path: null, custom_fields: [] });
+      expect((await edit({ clear: ['tags'], add_tags: ['A'] })).isError).toBe(true);
+      expect((await edit({ create_missing_metadata: true, tags: ['Unknown'] })).isError).toBe(true);
+      expect(h.paperless.calls('POST', '/api/tags/')).toHaveLength(0);
+      const count = h.paperless.patches(42).length;
+      h.paperless.intercept = r => r.method === 'PATCH' ? { status: 400, body: { custom_fields: ['invalid'] } } : undefined;
+      expect((await edit({ title: 'Never', custom_fields: { Code: 'rejected' } })).isError).toBe(true);
+      expect(h.paperless.patches(42)).toHaveLength(count + 1);
+    } finally { await c.close(); }
+  });
+
+  it('keeps option identities and requires explicit permission for label creation', async () => {
+    const c = await companionClient(['mcp', 'read', 'write', 'metadata', 'mcpManage']);
+    try {
+      const field = h.paperless.addCustomField('Stage', 'select', { select_options: [{ id: 'existing', label: 'Open' }] });
+      const base = { kind: 'custom_fields', item: 'Stage' };
+      expect((await call(c, 'update_metadata', { ...base, select_options: ['Closed'] })).isError).toBe(true);
+      expect((await call(c, 'update_metadata', { ...base, select_options: ['Open', 'Closed'] })).isError).toBeFalsy();
+      expect(h.paperless.calls('PATCH', '/api/custom_fields/' + field.id + '/')[0].body).toMatchObject({
+        extra_data: { select_options: [{ id: 'existing', label: 'Open' }, { label: 'Closed' }] },
+      });
+      const args = { kind: 'custom_fields', name: 'Mode', data_type: 'select', select_options: ['A', 'B'] };
+      expect((await call(c, 'create_metadata', args)).isError).toBeFalsy();
+      const tag = { kind: 'tags', name: 'Review', matching_algorithm: 'exact', match: 'Example', case_insensitive: false };
+      expect((await call(c, 'create_metadata', tag)).isError).toBeFalsy();
+      expect(h.paperless.calls('POST', '/api/tags/')[0].body).toMatchObject({ matching_algorithm: 3, match: 'Example', is_insensitive: false });
+      expect((await call(c, 'update_metadata', { kind: 'tags', item: 'Review', matching_algorithm: 'none', match: '', case_insensitive: true })).isError).toBeFalsy();
+      expect(h.paperless.calls('PATCH')[1].body).toMatchObject({ matching_algorithm: 0, match: '', is_insensitive: true });
+      const edit = { id: 42, add_tags: ['New'] };
+      expect((await call(c, 'update_document', edit)).isError).toBe(true);
+      expect((await call(c, 'update_document', { ...edit, create_missing_metadata: true })).isError).toBeFalsy();
+    } finally { await c.close(); }
+  });
+
+  it('sends multipart metadata once and preserves the task ID on timeout or ambiguous results', async () => {
+    const c = await companionClient(['mcp', 'read', 'upload', 'mcpManage', 'metadata']);
+    try {
+      h.paperless.addStoragePath('Shelf', 9);
+      const field = h.paperless.addCustomField('Code', 'string');
+      const args = { file_name: 'example', text_content: 'Grüße', timeout_seconds: 1, storage_path: '9',
+        archive_serial_number: 27, custom_fields: { Code: 'X' }, create_missing_metadata: true, tags: ['New'] };
+      const upload = (values: Record<string, unknown>) => call(c, 'upload_document', { ...args, ...values });
+      expect((await upload({ content_base64: 'VGVzdA==' })).isError).toBe(true);
+      expect((await upload({ timeout_seconds: 301 })).isError).toBe(true);
+      expect((await upload({ storage_path: 'Unknown' })).isError).toBe(true);
+      expect(h.paperless.uploads).toHaveLength(0);
+      let status = 'SUCCESS';
+      h.paperless.intercept = r => r.path === '/api/tasks/' ? { status: 200, body: [{ task_id: r.query.task_id, status, related_document_ids: [43] }] } : undefined;
+      expect((await upload({ wait_for_completion: true })).structuredContent).toMatchObject({ status, document_id: 43 });
+      const first = h.paperless.uploads[0];
+      expect(first.filename).toBe('example.txt');
+      expect(h.paperless.docs.get(first.documentId)).toMatchObject({
+        storage_path: 9, archive_serial_number: 27, custom_fields: [{ field: field.id, value: 'X' }],
+      });
+      status = 'STARTED';
+      expect((await upload({})).structuredContent).toMatchObject({ status: 'pending', retry_upload: false });
+      h.paperless.intercept = null;
+      expect((await upload({})).structuredContent).toMatchObject({ status: 'unknown', retry_upload: false });
+      expect((await upload({ wait_for_completion: false })).structuredContent).toMatchObject({ status: 'forwarded' });
+      expect(h.paperless.uploads).toHaveLength(4);
+    } finally { await c.close(); }
+  });
+
   it('rejects unsupported companion write fields before any partial change or upload', async () => {
     const c = await companionClient(['mcp', 'read', 'write', 'upload']);
     try {
       const title = h.paperless.docs.get(42)?.title;
       const posts = h.paperless.calls('POST').length;
-      const edit = await call(c, 'update_document', { id: 42, title: 'Neuer Titel', storage_path: 'A' });
+      const edit = await call(c, 'update_document', { id: 42, title: 'Neuer Titel', unknown_path: 'A' });
       const upload = await call(c, 'upload_document', {
-        filename: 'test.txt', content_base64: 'VGVzdA==', analyse: false, wait_for_completion: true,
+        filename: 'test.txt', content_base64: 'VGVzdA==', analyse: false, unknown_wait: true,
       });
       expect(edit.isError).toBe(true);
       expect(upload.isError).toBe(true);

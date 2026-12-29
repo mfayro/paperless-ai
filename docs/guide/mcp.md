@@ -94,7 +94,7 @@ All tools below require `mcp` and `read`. Only administrators can grant the addi
 | `delete_metadata` | mcpManage, metadata, delete | Requires kind, item and explicit confirm=true. Irreversible. |
 | `bulk_edit_documents` | mcpManage, write | 1–50 unique document_ids. Modify existing tags via modify_tags with add_tags or remove_tags. Use set_correspondent, set_document_type or set_storage_path with value (name, ID or none). |
 
-Kinds are tags, correspondents, document_types, storage_paths and custom_fields. Ambiguous names and IDs fail. Select-option changes, automatic matching rules, bulk deletion, reprocessing and implicit label creation in batches are unsupported. Batches run sequentially without transactional rollback. Inspect complete and each result, then re-read before retrying. Record previous storage paths externally because the local undo snapshot does not contain them. Avoid competing writers.
+Kinds are tags, correspondents, document_types, storage_paths and custom_fields. Ambiguous names and IDs fail. Bulk deletion, reprocessing and implicit label creation in batches are unsupported. Batches run sequentially without transactional rollback. Inspect complete and each result, then re-read before retrying. Record previous storage paths externally because the local undo snapshot does not contain them. Avoid competing writers.
 
 ### Optional OAuth resource server
 
@@ -159,4 +159,18 @@ Use `similar_to_document_id` without `query` to ask Paperless-ngx for similar do
 
 ### Schreibzugriffe mit Paperless-ngx
 
-`update_document` und `upload_document` lehnen unbekannte Parameter vor der Verarbeitung ab. So kann etwa eine Änderung des Titels zusammen mit einem nicht unterstützten Ablagepfad keinen Teilerfolg melden. Vor dem Wechsel die Eingabeschemata neu laden. Bei einer Ablehnung die beabsichtigte Änderung prüfen und keine Optionen automatisch weglassen. Für den Dateinamen erwartet der Upload `filename`.
+`update_document` und `upload_document` lehnen unbekannte Parameter vor der Verarbeitung ab. Vor dem Wechsel die Eingabeschemata neu laden. Nach einer Ablehnung keine Optionen automatisch weglassen.
+
+- Mit `storage_path` einen vorhandenen Pfad per Name oder ID wählen. Neue Pfade über `create_metadata` mit eigener Pfadvorlage anlegen. Mit `clear` lassen sich Korrespondent, Typ, Ablagepfad, Archivnummer, Tags oder benutzerdefinierte Felder leeren. Gleichzeitiges Setzen und Leeren desselben Felds führt zum Abbruch. `remove_custom_fields` entfernt einzelne Felder.
+- `create_missing_metadata` ist standardmäßig aus. Für neue Tags, Korrespondenten oder Typen beim Ändern und Hochladen sind zusätzlich `metadata` und `mcpManage` erforderlich. Bereits angelegte Einträge können bei einem späteren Fehler bestehen bleiben. Vor einer Wiederholung nachlesen. Ein abgelehnter Feldwert löst keine zweite, verkürzte Dokumentänderung aus.
+- `matching_algorithm`, `match` und `case_insensitive` steuern die Zuordnung für Tags, Korrespondenten, Dokumenttypen und Ablagepfade. Für Auswahlfelder mit `data_type=select` die vollständige Liste `select_options` angeben. Bestehende Bezeichnungen behalten ihre IDs. Das Entfernen erfordert Löschrechte und ist über OAuth gesperrt. Ältere indexbasierte Listen lassen sich nur am Ende ergänzen.
+- Genau einen Dateinamen und eine Quelle übergeben. `file_name` wartet standardmäßig, `filename` liefert direkt die Aufgaben-ID. `text_content` erzeugt UTF-8-Text, `content_base64` überträgt Binärdaten. `custom_fields`, `storage_path` und `archive_serial_number` gehen zusammen mit der Datei an [Paperless-ngx](https://docs.paperless-ngx.com/api/#posting-documents). Die Verarbeitung folgt dem Zeitplan des Servers.
+- `wait_for_completion=true` verlangt zusätzlich `read` und `mcpManage`. `timeout_seconds` begrenzt die Statusabfrage auf 1 bis 300 Sekunden, standardmäßig 90. Bei kurzen Client-Fristen besser sofort zurückkehren und `get_task_status` nutzen. Bei `pending` oder `unknown` die Aufgabe über ihre ID prüfen. Keinen weiteren Upload auslösen.
+
+### Isolierter Lesetest für MCP-Clients
+
+Mit Node 22 nach `npm ci` im Projektordner `node --import tsx e2e/companion-readonly.ts` als stdio-Server starten. Nur synthetische Dokumente und ein temporärer lesender Schlüssel werden verwendet. Die Sitzung endet bei geschlossenem Eingang oder nach 30 Minuten. Keine realen Zugangsdaten übergeben.
+
+1. Nur Lesewerkzeuge erwarten. Nach dem Tag „Eingang“ suchen und „Geprüft“ ausschließen. Nur der Testbeleg 317 darf erscheinen.
+2. Den vollständigen Text lesen und Seite 5 in Original und Archivfassung getrennt prüfen. Schreibaufrufe müssen scheitern.
+3. Die [Anmeldung](https://developers.openai.com/plugins/build/auth) separat über Streamable HTTP prüfen. Bei konfiguriertem OAuth enthält die Werkzeugliste die erforderlichen Basisrechte in `_meta.securitySchemes`. Optionen mit Zusatzrechten werden beim Aufruf erneut geprüft. Die lokale stdio-Probe bestätigt weder die Anmeldung in ChatGPT noch die tatsächliche Dateidarstellung.

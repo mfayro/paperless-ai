@@ -7,6 +7,8 @@ const id = z.number().int().positive();
 const label = z.string().trim().min(1).max(256);
 const kind = z.enum(['tags', 'correspondents', 'document_types', 'storage_paths', 'custom_fields']);
 type Kind = z.infer<typeof kind>;
+const algorithm = z.enum(['none', 'any', 'all', 'exact', 'regex', 'fuzzy', 'auto']);
+const options = z.array(z.union([z.string(), z.object({ id: z.string().optional(), label: z.string() }).passthrough()]));
 const row = z.object({
   id,
   name: z.string(),
@@ -15,9 +17,17 @@ const row = z.object({
   is_inbox_tag: z.boolean().nullish(),
   document_count: z.number().nullish(),
   data_type: z.string().optional(),
+  extra_data: z.object({ select_options: options.optional() }).passthrough().nullish(),
+  matching_algorithm: z.number().nullish(),
+  match: z.string().nullish(),
+  is_insensitive: z.boolean().nullish(),
 });
 type Item = z.infer<typeof row>;
 const changes = {
+  matching_algorithm: algorithm.optional(),
+  match: z.string().max(4096).optional(),
+  case_insensitive: z.boolean().optional(),
+  select_options: z.array(label).min(1).max(500).optional(),
   color: z
     .string()
     .regex(/^#[0-9a-f]{6}$/i)
@@ -27,6 +37,7 @@ const changes = {
   path: z.string().trim().min(1).max(1024).optional(),
 };
 
+type Changes = z.output<z.ZodObject<typeof changes>>;
 async function items(t: ToolContext, k: Kind) {
   return row.array().parse(await t.ctx.paperless().listAll('/' + k + '/'));
 }
@@ -49,14 +60,7 @@ export async function companionFilters(
   };
 }
 
-async function save(
-  t: ToolContext,
-  k: Kind,
-  fields: { color?: string; parent_tag?: string; is_inbox_tag?: boolean; path?: string },
-  name?: string,
-  item?: string,
-  data_type?: string,
-) {
+async function save(t: ToolContext, k: Kind, fields: Changes, name?: string, item?: string, data_type?: string) {
   const rows = await items(t, k);
   const current = item ? resolve(rows, item) : undefined;
   const { color, parent_tag, is_inbox_tag, path } = fields;
@@ -74,7 +78,43 @@ async function save(
       next = rows.find((r) => r.id === next)?.parent;
     }
   }
-  const body = { name, color, parent, is_inbox_tag, path, data_type };
+  const previous = rows.find((r) => r.id === current);
+  const { matching_algorithm, match, case_insensitive, select_options } = fields;
+  if (k === 'custom_fields' && [matching_algorithm, match, case_insensitive].some((x) => x !== undefined)) throw new Error();
+  if (data_type === 'select' && !select_options) throw new Error();
+  let extra_data;
+  if (select_options) {
+    if (k !== 'custom_fields' || (previous?.data_type ?? data_type) !== 'select') throw new Error();
+    if (previous && !previous.extra_data?.select_options) throw new Error();
+    const old = previous?.extra_data?.select_options ?? [];
+    const key = (x: string) => x.toLowerCase();
+    const byName = new Map(old.map((o) => [key(typeof o === 'string' ? o : o.label), o]));
+    if (byName.size !== old.length || new Set(select_options.map(key)).size !== select_options.length) throw new Error();
+    const legacy = (t.ctx.paperless().negotiatedVersion ?? 9) < 7 || typeof old[0] === 'string';
+    if (old.some((o) => typeof o !== 'string' && !o.id)) throw new Error();
+    if (legacy && old.some((o, i) => o !== select_options[i])) throw new Error();
+    if ([...byName.keys()].some((n) => !select_options.some((o) => key(o) === n)) && !hasScope(t.scope, 'delete'))
+      throw new Error();
+    extra_data = {
+      ...previous?.extra_data,
+      select_options: select_options.map((label) => {
+        const o = byName.get(key(label));
+        return legacy ? label : { ...(typeof o === 'object' ? o : {}), label };
+      }),
+    };
+  }
+  const body = {
+    name,
+    color,
+    parent,
+    is_inbox_tag,
+    path,
+    data_type,
+    extra_data,
+    match,
+    is_insensitive: case_insensitive,
+    matching_algorithm: matching_algorithm === undefined ? undefined : algorithm.options.indexOf(matching_algorithm),
+  };
   if (!Object.values(body).some((v) => v !== undefined)) throw new Error();
   const result = await t.ctx
     .paperless()
@@ -149,6 +189,7 @@ function tool<S extends z.ZodType>(
     title,
     description: title,
     scope: 'read',
+    required,
     input,
     available: ({ ctx, scope }) =>
       ctx.archiveMode() === 'paperless' && ctx.paperlessConfigured() && required.every((s) => hasScope(scope, s)),
@@ -160,6 +201,39 @@ function tool<S extends z.ZodType>(
         throw new Error('Companion request failed. Check IDs, permissions and current state before retrying.');
       }
     },
+  };
+}
+
+export async function taskStatus(t: ToolContext, task_id: string, signal = t.signal, timeoutMs = 10000) {
+  const raw = await t.ctx.paperless().req<unknown>('/tasks/', { query: { task_id }, signal, timeoutMs });
+  const list = Array.isArray(raw) ? raw : z.object({ results: z.array(z.unknown()) }).parse(raw).results;
+  const task = z.object({
+    task_id: z.string(),
+    status: z.string(),
+    related_document_ids: z.array(id).nullish(),
+    related_document: z.union([id, z.string().regex(/^\d+$/)]).nullish(),
+    date_created: z.string().nullish(),
+    date_done: z.string().nullish(),
+  });
+  const matches = task
+    .array()
+    .parse(list)
+    .filter((x) => x.task_id === task_id);
+  if (matches.length !== 1) throw new Error();
+  const x = matches[0];
+  return {
+    task_id,
+    status: x.status.toUpperCase(),
+    document_id: x.related_document_ids
+      ? x.related_document_ids.length === 1
+        ? x.related_document_ids[0]
+        : null
+      : x.related_document
+        ? Number(x.related_document)
+        : null,
+    ...(x.related_document_ids ? { document_ids: x.related_document_ids } : {}),
+    created: x.date_created,
+    done: x.date_done,
   };
 }
 
@@ -179,30 +253,7 @@ export const companionTools = [
     ['upload', 'mcpManage'],
     true,
     async ({ task_id }, t) => {
-      const raw = await t.ctx.paperless().req<unknown>('/tasks/', { query: { task_id }, signal: t.signal });
-      const list = Array.isArray(raw) ? raw : z.object({ results: z.array(z.unknown()) }).parse(raw).results;
-      const task = z.object({
-        task_id: z.string(),
-        status: z.string(),
-        related_document_ids: z.array(id).nullish(),
-        related_document: z.union([id, z.string().regex(/^\d+$/)]).nullish(),
-        date_created: z.string().nullish(),
-        date_done: z.string().nullish(),
-      });
-      const matches = task
-        .array()
-        .parse(list)
-        .filter((x) => x.task_id === task_id);
-      if (matches.length !== 1) throw new Error();
-      const x = matches[0];
-      return {
-        task_id,
-        status: x.status.toUpperCase(),
-        document_id: x.related_document_ids ? (x.related_document_ids.length === 1 ? x.related_document_ids[0] : null) : x.related_document ? Number(x.related_document) : null,
-        ...(x.related_document_ids ? { document_ids: x.related_document_ids } : {}),
-        created: x.date_created,
-        done: x.date_done,
-      };
+      return taskStatus(t, task_id);
     },
   ),
   tool(
@@ -220,13 +271,13 @@ export const companionTools = [
   ),
   tool(
     'create_metadata',
-    'Create one label, storage path or simple custom field',
+    'Create one label, storage path or custom field',
     z.strictObject({
       kind,
       name: label,
       ...changes,
       data_type: z
-        .enum(['string', 'longtext', 'url', 'date', 'boolean', 'integer', 'float', 'monetary', 'documentlink'])
+        .enum(['string', 'longtext', 'url', 'date', 'boolean', 'integer', 'float', 'monetary', 'documentlink', 'select'])
         .optional(),
     }),
     ['mcpManage', 'metadata'],
