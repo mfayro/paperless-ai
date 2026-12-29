@@ -80,13 +80,21 @@ jobs:
           set -euo pipefail
           docker network create fixture-net >/dev/null
           trap 'docker rm -fv fixture-ngx fixture-cache >/dev/null 2>&1 || true; docker network rm fixture-net >/dev/null || true' EXIT
-          docker run -d --network fixture-net --name fixture-cache redis:7-alpine >/dev/null
+          docker run -d --network fixture-net --name fixture-cache valkey/valkey:9-alpine >/dev/null
+          export PAPERLESS_SECRET_KEY="$(openssl rand -hex 48)"
           export PAPERLESS_ADMIN_PASSWORD="$(openssl rand -hex 24)"
           docker run -d --network fixture-net --name fixture-ngx -p 127.0.0.1::8000 \
             -e PAPERLESS_REDIS=redis://fixture-cache:6379 -e PAPERLESS_ADMIN_USER=fixture \
-            -e PAPERLESS_ADMIN_PASSWORD -e PAPERLESS_ALLOWED_HOSTS=127.0.0.1,localhost \
+            -e PAPERLESS_SECRET_KEY -e PAPERLESS_DBENGINE=sqlite -e PAPERLESS_ADMIN_PASSWORD -e PAPERLESS_ALLOWED_HOSTS=127.0.0.1,localhost \
             -e PAPERLESS_OCR_MODE=skip -e PAPERLESS_OCR_LANGUAGE=eng \
             ghcr.io/paperless-ngx/paperless-ngx:3.6.1 >/dev/null
           port=$(docker port fixture-ngx 8000/tcp | cut -d: -f2)
-          curl -fsS --retry 60 --retry-delay 3 --retry-all-errors --max-time 5 "http://127.0.0.1:$port/" -o /dev/null
+          for attempt in {1..60}; do
+            if curl -fs --max-time 5 "http://127.0.0.1:$port/" -o /dev/null; then break; fi
+            if [ "$(docker inspect -f '{{.State.Running}}' fixture-ngx)" != true ] || [ "$attempt" -eq 60 ]; then
+              docker inspect -f 'Startup failed. Exit code {{.State.ExitCode}}, OOM {{.State.OOMKilled}}' fixture-ngx
+              exit 1
+            fi
+            sleep 3
+          done
           DISPOSABLE_NGX_PORT="$port" node --import tsx e2e/companion-check.ts
