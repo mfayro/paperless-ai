@@ -9,7 +9,7 @@ import { chromium } from '@playwright/test';
 import { buildApp } from '../../src/server/http/app.ts';
 import { TEST_USER, TEST_PASSWORD } from '../../test/helpers/appHarness.ts';
 
-export async function connect(h, grant, host) {
+export async function connect(h, grant, host, renewalOnly = false) {
   assert(!process.env.PAPERLESS_AI_MCP_EMBEDDED && !process.env.PAPERLESS_AI_MCP_OAUTH);
   const tls = { key: fs.readFileSync(process.env.DISPOSABLE_TLS_KEY), cert: fs.readFileSync(process.env.NODE_EXTRA_CA_CERTS) };
   const origin = 'https://' + host + ':18474',
@@ -68,7 +68,7 @@ export async function connect(h, grant, host) {
       assert(new URL(url).origin === origin);
       return fetch(url, { method: 'POST', redirect: 'error', body: new URLSearchParams({ client_id: clientId, ...args }) });
     };
-    async function authorize(scope, deny = false, badVerifier = false) {
+    async function authorize(scope, deny = false, badVerifier = false, offline = true) {
       const state = random(),
         code_verifier = random();
       const query = new URLSearchParams({
@@ -76,8 +76,8 @@ export async function connect(h, grant, host) {
         response_type: 'code',
         redirect_uri: redirectUri,
         resource,
-        scope: 'offline_access ' + scope,
-        prompt: 'consent',
+        scope: offline ? 'offline_access ' + scope : scope,
+        ...(renewalOnly ? {} : { prompt: 'consent' }),
         state,
         code_challenge_method: 'S256',
         code_challenge: createHash('sha256').update(code_verifier).digest('base64url'),
@@ -108,7 +108,9 @@ export async function connect(h, grant, host) {
       }
       const button = page.getByRole('button', { name: deny ? 'Ablehnen' : 'Zulassen' });
       await button.waitFor();
-      assert((await page.locator('body').innerText()).includes(clientId));
+      const consent = await page.locator('body').innerText();
+      assert(consent.includes(clientId));
+      assert.equal(consent.includes('Zugriff ohne erneute Anmeldung verlängern'), offline);
       if (deny) {
         const cookie = (await page.context().cookies(page.url())).map((c) => c.name + '=' + c.value).join('; ');
         const rejected = await fetch(page.url(), {
@@ -136,7 +138,7 @@ export async function connect(h, grant, host) {
         return;
       }
       const tokens = await (await post(meta.token_endpoint, exchange)).json();
-      assert(tokens.access_token && tokens.refresh_token, 'Token exchange failed');
+      assert(tokens.access_token && Boolean(tokens.refresh_token) === offline, 'Token exchange failed');
       return tokens;
     }
     const list = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
@@ -153,8 +155,56 @@ export async function connect(h, grant, host) {
     await authorize('mcp read', true);
     console.log('PASS browser sign-in with TOTP, origin protection and denial');
     await authorize('mcp read', false, true);
+    if (renewalOnly) {
+      try {
+        assert(protectedMeta.scopes_supported.includes('offline_access'));
+        const online = await authorize('mcp read', false, false, false);
+        assert((await invoke(online.access_token, list)).statusCode === 200);
+        const initial = await authorize('mcp read');
+        assert(initial.expires_in > 0 && initial.expires_in <= 300);
+        const before = (await invoke(initial.access_token, list)).json().result.tools.map((tool) => tool.name);
+        assert(before.includes('search_documents') && !before.includes('upload_document'));
+        console.log('PASS explicit offline consent, online-only control and initial tool list');
+        await new Promise((resolve) => setTimeout(resolve, (initial.expires_in + 2) * 1000));
+        const expired = await invoke(initial.access_token, list);
+        assert.equal(expired.statusCode, 401);
+        const rotate = async (refresh_token) =>
+          (await post(meta.token_endpoint, { grant_type: 'refresh_token', refresh_token, resource })).json();
+        const next = await rotate(initial.refresh_token);
+        assert(next.access_token && next.refresh_token && next.refresh_token !== initial.refresh_token);
+        const retry = await invoke(next.access_token, list);
+        assert.equal(retry.statusCode, 200);
+        assert.deepEqual(retry.json().result.tools.map((tool) => tool.name), before);
+        assert.equal((await rotate(initial.refresh_token)).error, 'invalid_grant');
+        console.log('PASS real expiry, 401, automatic refresh, same permissions, replay denied');
+      } finally {
+        await close();
+      }
+      return;
+    }
     const read = await authorize('mcp read');
     const tools = (await invoke(read.access_token, list)).json().result.tools;
+    const version = '2026-07-28';
+    const modern = await fetch(resource, {
+      method: 'POST',
+      redirect: 'error',
+      headers: {
+        authorization: 'Bearer ' + read.access_token,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': version,
+        'mcp-method': 'tools/list',
+      },
+      body: JSON.stringify({
+        ...list,
+        params: { _meta: { 'io.modelcontextprotocol/protocolVersion': version, 'io.modelcontextprotocol/clientCapabilities': {} } },
+      }),
+    });
+    assert.equal(modern.status, 200);
+    const { result } = await modern.json();
+    assert.equal(result.resultType, 'complete');
+    assert.deepEqual(result.tools, tools);
+    console.log('PASS identical OAuth tool visibility on modern and legacy HTTP');
     assert(!tools.some((x) => x.name === 'upload_document'));
     const denied = await invoke(read.access_token, {
       jsonrpc: '2.0',

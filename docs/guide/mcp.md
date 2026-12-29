@@ -118,7 +118,7 @@ Auf dem Server ausschließlich eine der Variablen `PAPERLESS_AI_MCP_EMBEDDED` un
 
 - Eine dedizierte lokale API-Berechtigung mit möglichst wenigen Rechten anlegen. Nur Benutzer-ID, Schlüssel-ID und achtstelliges Präfix eintragen. Der vollständige API-Schlüssel bleibt privat. Der Server prüft pro MCP-Aufruf die Schnittmenge aus aktiver lokaler Berechtigung, Rolle und Token. Die Basis ist `mcp read`. Lösch- und Adminrechte sind über OAuth ausgeschlossen.
 - Die HTTPS-Herkunft ohne abschließenden Schrägstrich angeben. Beim vorab registrierten öffentlichen Client dieselbe Kennung, Authentifizierungsmethode `none` und exakt die vom Client angegebene HTTPS-Rücksprungadresse ohne Query oder Fragment verwenden. Keine dynamische Registrierung. Die [Client-Anforderungen](https://developers.openai.com/plugins/build/auth) vor einem echten Verbindungstest abgleichen.
-- Der Client liest `/.well-known/oauth-protected-resource/mcp` und `/.well-known/oauth-authorization-server`. Für `/oauth/authorize` und `/oauth/token` den vollständigen MCP-Endpunkt als `resource` verwenden. Der Autorisierungscode gilt 60 Sekunden. PKCE mit S256 ist Pflicht. Für eine Verlängerung `offline_access` und `prompt=consent` anfordern. Zugriffstoken gelten fünf Minuten. Die Freigabe und das rotierende Aktualisierungstoken sind auf höchstens einen Tag begrenzt.
+- Der Client liest `/.well-known/oauth-protected-resource/mcp` und `/.well-known/oauth-authorization-server`. Für `/oauth/authorize` und `/oauth/token` den vollständigen MCP-Endpunkt als `resource` verwenden. Der Autorisierungscode gilt 60 Sekunden. PKCE mit S256 ist Pflicht. Für eine Verlängerung ausdrücklich `offline_access` anfordern. Bei einem Lesekonto lauten die Basis-Scopes dann `mcp read offline_access`. Fehlt `prompt`, fordert der integrierte Server die sichtbare Zustimmung an. Ohne `offline_access` gibt es kein Aktualisierungstoken. Bestehende Verbindungen müssen die zusätzliche Berechtigung neu anfordern. Der Client muss das neue Tokenpaar bei jeder Verlängerung speichern und darf das alte Aktualisierungstoken nicht erneut verwenden. Zugriffstoken gelten fünf Minuten. Die Freigabe und das rotierende Aktualisierungstoken sind auf höchstens einen Tag begrenzt.
 - Nur vertrauenswürdige Proxys zulassen. Host und HTTPS-Protokoll verifizieren, eingehende Weiterleitungsheader ersetzen und Anmeldeversuche begrenzen. Die Login-Seite benötigt die reguläre Weboberfläche mit Sitzungszugriff. Kein pauschales Freischalten der administrativen API. Autorisierungscodes, Cookies, Token und URL-Parameter aus Protokollen ausschließen.
 - Standardmäßig beendet ein Neustart die Verbindung. Mit `persist: true` speichert der Server die OAuth-Daten verschlüsselt in `mcp-oauth.db` im Datenverzeichnis. Die Datei enthält vertrauliche Anmeldedaten. Die Erneuerung benötigt denselben Instanzschlüssel und dieselbe Konfiguration. Nach einer Rücksicherung keine alten Freigaben ungeprüft wiederverwenden.
 - Zum Trennen das Token über `/oauth/revoke` widerrufen oder die dedizierte lokale Berechtigung sperren. Zum Rückbau zuerst die Berechtigung sperren, dann die Konfigurationsvariable entfernen und die Anwendung kontrolliert neu starten. Vorhandene separate API-Schlüssel bleiben verfügbar.
@@ -175,8 +175,14 @@ Keys created before 4.5 that could change documents keep deleting and managing l
 
 - Use personal API keys or an explicitly configured companion OAuth grant. Sign-in sessions and the old global key are rejected.
 - Requests from web pages of other origins are refused.
-- Transport: Streamable HTTP (MCP 2025-03-26 to 2025-11-25), answers as JSON, without sessions or server-sent events.
+- Transport: Streamable HTTP (MCP 2025-03-26, 2025-06-18, 2025-11-25, 2026-07-28), answers as JSON, without sessions or server-sent events.
 - It works with the built-in archive and with Paperless-ngx as the archive.
+
+### MCP 2026-07-28
+
+Für [Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) kann der Client direkt `server/discover`, `tools/list` oder `tools/call` aufrufen. Jede Anfrage enthält in `params._meta` die Felder `io.modelcontextprotocol/protocolVersion` und `io.modelcontextprotocol/clientCapabilities`. Ein leeres Objekt reicht für die hier angebotenen Werkzeuge als Client-Fähigkeiten aus.
+
+Der Proxy muss `MCP-Protocol-Version`, `Mcp-Method` und bei Werkzeugaufrufen `Mcp-Name` unverändert weiterreichen. Die stdio-Brücke ergänzt diese Header aus der Nachricht. Bei widersprüchlichen Angaben bricht der Server vor der Ausführung ab. Für unbekannte Versionen enthält der Fehler `-32022` die unterstützten Versionen. Ältere Clients verwenden weiterhin `initialize` mit höchstens `2025-11-25`.
 
 ### Migrating search and document reads
 
@@ -213,3 +219,8 @@ Der [Integrationstest](../../e2e/companion-check.ts) benötigt für jeden Lauf e
 5. Testinstanz, Testschlüssel und Zertifikat nach dem Lauf entfernen. Die Anmeldung über einen externen Anbieter und die Benutzerzustimmung in einem echten Client bleiben eigene Prüfschritte.
 
 Für die [integrierte Anmeldung](../../e2e/oauth/embedded.mjs) eine weitere leere Testinstanz und dieselben Testvariablen für Archiv und TLS verwenden. Beide MCP-OAuth-Konfigurationsvariablen ungesetzt lassen. Nach `npm run build` mit installiertem Playwright-Chromium und freiem lokalem Port 18474 den Befehl `DISPOSABLE_OAUTH=embedded node --import tsx e2e/companion-check.ts` ausführen. Der Browser verwendet die lokale Anmeldeseite mit Einmalcode, lehnt zunächst ab und bestätigt anschließend getrennte Lese- und Schreibfreigaben. Der Test startet die HTTP-Anwendung neu und prüft Erneuerung, Schreibzugriff und sofortige Sperre. Der Rücksprung endet lokal im Testbrowser. Auch diese Testinstanz nach Abschluss verwerfen.
+
+
+### Erneuerung nach Ablauf testen
+
+Nach dem Build mit dem oben beschriebenen lokalen TLS-Testzertifikat und Chromium `node --import tsx e2e/oauth/renewal.mjs` starten. Der Test verwendet nur das lokale Testarchiv. Er prüft die Anmeldung mit und ohne Verlängerung, wartet gut fünf Minuten auf den echten Ablauf und prüft nach HTTP 401 die Erneuerung, unveränderte Leserechte und die Zurückweisung des verbrauchten Tokens. Ob ein bestimmter externer Client die Erneuerung auslöst, muss dort separat geprüft werden.

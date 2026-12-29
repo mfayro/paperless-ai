@@ -124,6 +124,10 @@ export async function embeddedOAuth(app: FastifyInstance, ctx: AppContext) {
             query.get('code_challenge_method') !== 'S256'
           )
             return reply.code(400).send();
+          // Some OAuth clients request offline access without sending an OIDC prompt.
+          // Require visible consent before the provider may issue a refresh token.
+          if (!query.has('prompt'))
+            raw.url = req.url + '&prompt=consent';
           // A new connection always goes through the current Paperless-AI session and fresh consent.
           delete raw.headers.cookie;
         }
@@ -237,7 +241,7 @@ export async function embeddedOAuth(app: FastifyInstance, ctx: AppContext) {
   });
   return {
     path,
-    metadata: { resource, authorization_servers: [cfg.origin], scopes_supported: scopes, bearer_methods_supported: ['header'] },
+    metadata: { resource, authorization_servers: [cfg.origin], scopes_supported: [...scopes, 'offline_access'], bearer_methods_supported: ['header'] },
     challenge: `Bearer resource_metadata="${cfg.origin}${path}", scope="mcp read"`,
     async resolve(_ctx: AppContext, token: string) {
       if (token.length > 1024) return null;

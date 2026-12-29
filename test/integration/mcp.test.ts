@@ -164,6 +164,44 @@ describe('MCP server', () => {
     await c.close();
   });
 
+  it('discovers and invokes tools without a handshake and validates the mirrored headers before dispatch', async () => {
+    const key = await newKey(['mcp', 'read']);
+    const version = '2026-07-28';
+    const _meta = { 'io.modelcontextprotocol/protocolVersion': version, 'io.modelcontextprotocol/clientCapabilities': {} };
+    const request = (method: string, params = {}, headers = {}) =>
+      rpc(key, { jsonrpc: '2.0', id: 17, method, params: { _meta, ...params } }, { 'mcp-method': method, 'mcp-protocol-version': version, ...headers });
+    const discovery = await request('server/discover');
+    expect(discovery.statusCode).toBe(200);
+    expect(discovery.json().result).toMatchObject({
+      resultType: 'complete',
+      supportedVersions: [version, '2025-11-25', '2025-06-18', '2025-03-26'],
+      capabilities: { tools: {} },
+      _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'paperless-ai' } },
+    });
+    const tools = (await request('tools/list')).json().result.tools.map((tool: {name: string}) => tool.name);
+    expect(tools).toContain('search_documents');
+    expect(tools).not.toContain('upload_document');
+    const name = 'search_documents';
+    const params = {name, arguments: {query:'test'}};
+    for (const header of [name, '=?base64?' + Buffer.from(name).toString('base64') + '?=']) {
+      const result = await request('tools/call', params, {'mcp-name':header});
+      expect(result.json().result).toMatchObject({resultType:'complete', structuredContent:{total:0}});
+    }
+    for (const headers of [{}, {'mcp-name':'upload_document'}, {'mcp-name':name,'mcp-method':'tools/list'}, {'mcp-name':name,'mcp-protocol-version':'2025-11-25'}]) {
+      const res = await request('tools/call', params, headers);
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe(-32020);
+    }
+    const incomplete = await request('tools/list', {_meta:{'io.modelcontextprotocol/protocolVersion':version}});
+    expect(incomplete.statusCode).toBe(400);
+    expect(incomplete.json().error.code).toBe(-32602);
+    const unsupported = await request('tools/list', {_meta:{..._meta,'io.modelcontextprotocol/protocolVersion':'2099-01-01'}}, {'mcp-protocol-version':'2099-01-01'});
+    expect(unsupported.json()).toMatchObject({id:17,error:{code:-32022,data:{requested:'2099-01-01',supported:discovery.json().result.supportedVersions}}});
+    expect((await request('unknown')).statusCode).toBe(404);
+    expect((await request('tools/call',{name:'upload_document'}, {'mcp-name':'upload_document'})).json().error.code).toBe(-32602);
+    expect((await rpc(key, [{jsonrpc:'2.0',method:'tools/list',id:1,params:{_meta}}])).statusCode).toBe(400);
+  });
+
   it('refuses what is not for agents and answers in JSON-RPC', async () => {
     const reader = await newKey(['read']);
     const agent = await newKey(['mcp', 'read']);
@@ -313,6 +351,11 @@ describe('stdio bridge', () => {
     input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'hermes', version: '1' } } })}\n`);
     input.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
     input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'search_documents', arguments: { query: 'strom' } } })}\n`);
+    input.write(JSON.stringify({
+      jsonrpc: '2.0', id: 3, method: 'tools/call',
+      params: { name: 'search_documents', arguments: { query: 'strom' },
+        _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} } },
+    }) + '\n');
     input.write('not json\n');
     input.end();
     expect(await done).toBe(0);
@@ -320,7 +363,8 @@ describe('stdio bridge', () => {
     expect(answers.find((a) => a.id === 1)?.result?.protocolVersion).toBe('2025-06-18');
     expect(answers.find((a) => a.id === 2)?.result?.structuredContent?.total).toBe(1);
     expect(answers.find((a) => a.id === null)?.error?.code).toBe(-32700);
-    expect(answers).toHaveLength(3);
+    expect(answers.find((a) => a.id === 3)?.result?.structuredContent?.total).toBe(1);
+    expect(answers).toHaveLength(4);
   });
 
   it('turns HTTP errors into JSON-RPC errors and can be downloaded', async () => {
