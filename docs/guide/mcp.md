@@ -148,3 +148,7 @@ Keys created before 4.5 that could change documents keep deleting and managing l
 - Requests from web pages of other origins are refused.
 - Transport: Streamable HTTP (MCP 2025-03-26 to 2025-11-25), answers as JSON, without sessions or server-sent events.
 - It works with the built-in archive and with Paperless-ngx as the archive.
+
+### Migrating search and document reads
+
+Refresh tool schemas before switching clients. Search and document reads now reject unknown arguments to avoid dropping filters. Paperless-ngx supports `inbox_only` (any inbox tag) and one-based `page` instead of `cursor`. Both modes accept `page_size` instead of `limit` (default 10, maximum 50), `title_contains` and `archive_serial_number`. Keep the page size constant and use `next_cursor` from the previous result. Tag arguments are names. Search syntax and result fields may differ from other clients. For metadata without OCR, pass `include_text: false` or its alias `include_content: false` explicitly. Omitting both returns text by default.

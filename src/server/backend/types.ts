@@ -90,6 +90,7 @@ export interface DocumentFilter {
   libraryIds?: number[];
   query?: string;
   tagsAny?: number[];
+  inboxOnly?: boolean; // Paperless-ngx only
   tagsAll?: number[];
   tagsNone?: number[];
   /** null = documents without correspondent */

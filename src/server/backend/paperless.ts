@@ -323,6 +323,7 @@ export class PaperlessBackend implements DocumentBackend {
     const q: Record<string, string | number | boolean> = {};
     const list = (v: number[]) => v.join(',');
     if (f.ids?.length) q.id__in = list(f.ids);
+    if (f.inboxOnly) q.is_in_inbox = 'true';
     if (f.tagsAny?.length) q.tags__id__in = list(f.tagsAny);
     if (f.tagsAll?.length) q.tags__id__all = list(f.tagsAll);
     if (f.tagsNone?.length) q.tags__id__none = list(f.tagsNone);

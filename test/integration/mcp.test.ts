@@ -228,6 +228,10 @@ describe('MCP server with Paperless-ngx as the archive', () => {
       const found = (await call(c, 'search_documents', { tags: ['Rechnung'] })).structuredContent!;
       expect(found.documents).toEqual([expect.objectContaining({ id: doc.id, title: 'Stromrechnung', correspondent: 'Stadtwerke', tags: ['Rechnung'] })]);
       expect((await call(c, 'get_document', { id: doc.id })).structuredContent).toMatchObject({ title: 'Stromrechnung', text: expect.stringContaining('Stadtwerke') });
+      expect((await call(c, 'search_documents', { unknown_filter: true })).isError).toBe(true);
+      expect((await call(c, 'search_documents', { page: 1, cursor: 'p2' })).isError).toBe(true);
+      expect((await call(c, 'search_documents', { page_size: 1, limit: 2 })).isError).toBe(true);
+      expect((await call(c, 'get_document', { id: doc.id, include_content: false })).structuredContent).not.toHaveProperty('text');
       const changed = await call(c, 'update_document', { id: doc.id, title: 'Stromrechnung März' });
       expect(changed.isError, changed.content[0].text).toBeFalsy();
       expect(ngx.paperless.docs.get(doc.id)?.title).toBe('Stromrechnung März');
@@ -463,6 +467,12 @@ describe('Paperless-ngx companion tools', () => {
         task_id: 'sample-task',
         status: 'SUCCESS',
         document_id: 42,
+      });
+      expect((await call(c, 'get_task_status', { task_id: 'new-task' })).structuredContent).toEqual({
+        task_id: 'new-task',
+        status: 'SUCCESS',
+        document_id: 43,
+        document_ids: [43],
       });
       expect((await call(c, 'get_task_status', { task_id: 'different' })).isError).toBe(true);
       const kind = 'tags';

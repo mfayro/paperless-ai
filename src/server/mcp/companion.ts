@@ -170,6 +170,7 @@ export const companionTools = [
       const task = z.object({
         task_id: z.string(),
         status: z.string(),
+        related_document_ids: z.array(id).nullish(),
         related_document: z.union([id, z.string().regex(/^\d+$/)]).nullish(),
         date_created: z.string().nullish(),
         date_done: z.string().nullish(),
@@ -182,8 +183,9 @@ export const companionTools = [
       const x = matches[0];
       return {
         task_id,
-        status: x.status,
-        document_id: x.related_document ? Number(x.related_document) : null,
+        status: x.status.toUpperCase(),
+        document_id: x.related_document_ids ? (x.related_document_ids.length === 1 ? x.related_document_ids[0] : null) : x.related_document ? Number(x.related_document) : null,
+        ...(x.related_document_ids ? { document_ids: x.related_document_ids } : {}),
         created: x.date_created,
         done: x.date_done,
       };

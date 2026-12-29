@@ -50,6 +50,7 @@ try {
     await delay(2000);
     const task = await call('get_task_status', { task_id }).catch(() => null);
     const state = task?.structuredContent;
+    if (attempt % 10 === 0) console.log('Task state', ['PENDING', 'STARTED', 'SUCCESS', 'FAILURE', 'REVOKED'].includes(state?.status) ? state.status : 'unavailable');
     assert(state?.status !== 'FAILURE', 'Disposable ingestion failed');
     if (state?.status === 'SUCCESS' && state.document_id) {
       id = state.document_id;
@@ -62,7 +63,9 @@ try {
   assert(download.content[0].resource.blob === pdf.toString('base64'), 'Original differs');
   assert((await call('get_document_thumbnail', { id })).content[0].type === 'image');
   assert((await call('get_document_content', { id })).structuredContent.content.includes('317'));
-  console.log('Original, thumbnail and text passed');
+  assert.equal((await call('search_documents', { page: 1, page_size: 1 })).structuredContent.total, 1);
+  assert.equal((await call('search_documents', { inbox_only: true })).structuredContent.total, 0);
+  console.log('Original, thumbnail, text and inbox exclusion passed');
   await call('add_document_note', { document_id: id, note: 'Synthetic review' });
   const notes = (await call('list_document_notes', { document_id: id })).structuredContent.notes;
   assert(notes.length === 1 && notes[0].note === 'Synthetic review' && notes[0].user);

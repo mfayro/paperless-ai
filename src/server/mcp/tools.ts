@@ -287,7 +287,12 @@ export const TOOLS: ToolDef[] = [
       'The other fields narrow the result the same way. Returns one page; pass `cursor` of the answer for the next one. ' +
       'Use get_document for the full text of a document.',
     scope: 'read',
-    input: z.object({
+    input: z.strictObject({
+      inbox_only: z.boolean().optional().describe('Only documents with an inbox tag (Paperless-ngx)'),
+      title_contains: z.string().trim().min(1).max(256).optional(),
+      archive_serial_number: id.optional(),
+      page: id.optional().describe('One-based page in Paperless-ngx, instead of cursor'),
+      page_size: id.max(50).optional().describe('Alias for limit, up to 50'),
       query: z.string().max(500).optional().describe('Words and search syntax, e.g. "rechnung tag:strom created:2024"'),
       tags: z.array(z.string().max(128)).max(20).optional().describe('Tag names – the documents have all of them'),
       correspondent: z.string().max(256).optional().describe('Correspondent name (part of it is enough)'),
@@ -298,11 +303,14 @@ export const TOOLS: ToolDef[] = [
       added_from: date.optional().describe('Added to the archive from (YYYY-MM-DD)'),
       added_to: date.optional().describe('Added to the archive up to (YYYY-MM-DD)'),
       sort: documentSort.optional().describe('Default: relevance with words, else newest document date first (-created)'),
-      limit: z.number().int().min(1).max(50).default(10),
+      limit: z.number().int().min(1).max(50).optional(),
       cursor: z.string().max(500).optional().describe('From the previous answer, for the next page'),
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
     run: async (a, t) => {
+      if ((a.inbox_only || a.page !== undefined) && !companion(t)) throw new ToolError('Inbox and numbered pages require Paperless-ngx.');
+      if (a.page !== undefined && a.cursor !== undefined) throw new ToolError('Choose page or cursor.');
+      if (a.page_size !== undefined && a.limit !== undefined) throw new ToolError('Choose page_size or limit.');
       const parts = [a.query ?? ''];
       for (const tag of a.tags ?? []) parts.push(term('tag', tag));
       if (a.correspondent) parts.push(term('correspondent', a.correspondent));
@@ -311,7 +319,16 @@ export const TOOLS: ToolDef[] = [
       const q = parts.join(' ').trim();
       const parsed = parseDocumentFilter({ q: q || undefined, createdFrom: a.created_from, createdTo: a.created_to, addedFrom: a.added_from, addedTo: a.added_to });
       const { filter, terms } = await applySearchSyntax(t.ctx, t.scope, parsed);
-      const res = await t.ctx.backend(t.scope).queryDocuments({ filter, sort: a.sort ?? (filter.query ? 'relevance' : '-created'), limit: a.limit, cursor: a.cursor ?? null, withCount: true });
+      if (a.inbox_only) filter.inboxOnly = true;
+      if (a.title_contains) {
+        if (filter.titleQuery) throw new ToolError('Choose title_contains or a title term.');
+        filter.titleQuery = a.title_contains;
+      }
+      if (a.archive_serial_number !== undefined) {
+        if (filter.asn !== undefined) throw new ToolError('Choose archive_serial_number or an asn term.');
+        filter.asn = a.archive_serial_number;
+      }
+      const res = await t.ctx.backend(t.scope).queryDocuments({ filter, page: a.page, sort: a.sort ?? (filter.query ? 'relevance' : '-created'), limit: a.limit ?? a.page_size ?? 10, cursor: a.cursor ?? null, withCount: true });
       const n = await namesFor(t);
       return {
         total: res.count,
@@ -330,9 +347,10 @@ export const TOOLS: ToolDef[] = [
       'A document with its metadata, custom fields and text (OCR / text layer). Long texts come in parts: ' +
       'call again with `text_offset` = `next_text_offset` of the answer.',
     scope: 'read',
-    input: z.object({
+    input: z.strictObject({
       id: id.describe('Document id'),
-      include_text: z.boolean().default(true),
+      include_text: z.boolean().optional().describe('Include OCR (default true)'),
+      include_content: z.boolean().optional().describe('Alias for include_text'),
       text_offset: z.number().int().min(0).default(0),
       max_chars: z.number().int().min(100).max(100_000).default(20_000),
     }),
@@ -341,7 +359,9 @@ export const TOOLS: ToolDef[] = [
       const d = await documentOf(t, a.id);
       const n = await namesFor(t);
       const text = d.content ?? '';
-      const part = a.include_text ? text.slice(a.text_offset, a.text_offset + a.max_chars) : '';
+      if (a.include_text !== undefined && a.include_content !== undefined) throw new ToolError('Choose include_text or include_content.');
+      const includeText = a.include_text ?? a.include_content ?? true;
+      const part = includeText ? text.slice(a.text_offset, a.text_offset + a.max_chars) : '';
       const end = a.text_offset + part.length;
       return {
         ...summary(d, n, t.ctx),
@@ -352,7 +372,7 @@ export const TOOLS: ToolDef[] = [
         custom_fields: customFieldValues(d, n),
         ...(d.library_id != null && t.scope.libraries ? { your_role: roleIn(t.scope, d.library_id) } : {}),
         text_length: text.length,
-        ...(a.include_text ? { text: part, ...(end < text.length ? { next_text_offset: end } : {}) } : {}),
+        ...(includeText ? { text: part, ...(end < text.length ? { next_text_offset: end } : {}) } : {}),
       };
     },
   }),

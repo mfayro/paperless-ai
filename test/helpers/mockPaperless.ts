@@ -370,6 +370,7 @@ export class MockPaperless {
     }
     if (path === '/api/documents/' && record.method === 'GET') return send(200, this.listDocuments(q, version, u));
     if (path === '/api/tasks/' && record.method === 'GET') {
+      if (q.get('task_id') === 'new-task') return send(200, { results: [{ task_id: 'new-task', status: 'success', related_document_ids: [43] }] });
       return send(200, [{ task_id: 'sample-task', status: 'SUCCESS', related_document: '42', result: 'internal detail' }]);
     }
     if (path === '/api/storage_paths/' && record.method === 'GET') {
