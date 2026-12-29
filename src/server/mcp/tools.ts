@@ -3,7 +3,7 @@
  * scope (read, write, delete, metadata, upload, chat). They go through the same code as the web
  * interface – the libraries and roles of the key's user apply to every document.
  */
-import { companionTools } from './companion.js';
+import { companionFilters, companionTools } from './companion.js';
 import { z } from 'zod';
 import type { AppContext } from '../context.js';
 import type { RagService } from '../rag/service.js';
@@ -201,6 +201,35 @@ async function documentNotes(t: ToolContext, document_id: number, action?: { not
 
 // ---------------------------------------------------------------- tools
 
+const searchTags = z.array(z.string().trim().min(1).max(128)).max(20);
+const searchInput = z.strictObject({
+  any_tags: searchTags.min(1).optional().describe('Require at least one of these tags'),
+  exclude_tags: searchTags.min(1).optional().describe('Exclude documents with any of these tags'),
+  storage_path: z.string().trim().min(1).max(256).optional().describe('Exact name or ID'),
+  similar_to_document_id: id.optional().describe('Similarity candidates only. Review each match manually.'),
+  inbox_only: z.boolean().optional().describe('Only documents with an inbox tag (Paperless-ngx)'),
+  title_contains: z.string().trim().min(1).max(256).optional(),
+  archive_serial_number: id.optional(),
+  page: id.optional().describe('One-based page in Paperless-ngx, instead of cursor'),
+  page_size: id.max(50).optional().describe('Alias for limit, up to 50'),
+  query: z.string().max(500).optional().describe('Words and search syntax, e.g. "rechnung tag:strom created:2024"'),
+  tags: searchTags.optional().describe('Tag names – the documents have all of them'),
+  correspondent: z.string().max(256).optional().describe('Correspondent name (part of it is enough)'),
+  document_type: z.string().max(256).optional().describe('Document type name'),
+  library: z.string().max(256).optional().describe('Library name (built-in archive)'),
+  created_from: date.optional().describe('Document date from (YYYY-MM-DD)'),
+  created_to: date.optional().describe('Document date up to (YYYY-MM-DD)'),
+  added_from: date.optional().describe('Added to the archive from (YYYY-MM-DD)'),
+  added_to: date.optional().describe('Added to the archive up to (YYYY-MM-DD)'),
+  sort: documentSort.optional().describe('Default: relevance with words, else newest document date first (-created)'),
+  limit: z.number().int().min(1).max(50).optional(),
+  cursor: z.string().max(500).optional().describe('From the previous answer, for the next page'),
+});
+const builtinSearch = searchInput.omit({
+  inbox_only: true, page: true, any_tags: true, exclude_tags: true, storage_path: true, similar_to_document_id: true,
+});
+const companionSearch = searchInput.omit({ library: true });
+
 export const TOOLS: ToolDef[] = [
   ...companionTools,
   define({
@@ -287,39 +316,39 @@ export const TOOLS: ToolDef[] = [
       'The other fields narrow the result the same way. Returns one page; pass `cursor` of the answer for the next one. ' +
       'Use get_document for the full text of a document.',
     scope: 'read',
-    input: z.strictObject({
-      inbox_only: z.boolean().optional().describe('Only documents with an inbox tag (Paperless-ngx)'),
-      title_contains: z.string().trim().min(1).max(256).optional(),
-      archive_serial_number: id.optional(),
-      page: id.optional().describe('One-based page in Paperless-ngx, instead of cursor'),
-      page_size: id.max(50).optional().describe('Alias for limit, up to 50'),
-      query: z.string().max(500).optional().describe('Words and search syntax, e.g. "rechnung tag:strom created:2024"'),
-      tags: z.array(z.string().max(128)).max(20).optional().describe('Tag names – the documents have all of them'),
-      correspondent: z.string().max(256).optional().describe('Correspondent name (part of it is enough)'),
-      document_type: z.string().max(256).optional().describe('Document type name'),
-      library: z.string().max(256).optional().describe('Library name (built-in archive)'),
-      created_from: date.optional().describe('Document date from (YYYY-MM-DD)'),
-      created_to: date.optional().describe('Document date up to (YYYY-MM-DD)'),
-      added_from: date.optional().describe('Added to the archive from (YYYY-MM-DD)'),
-      added_to: date.optional().describe('Added to the archive up to (YYYY-MM-DD)'),
-      sort: documentSort.optional().describe('Default: relevance with words, else newest document date first (-created)'),
-      limit: z.number().int().min(1).max(50).optional(),
-      cursor: z.string().max(500).optional().describe('From the previous answer, for the next page'),
-    }),
+    input: searchInput,
     annotations: { readOnlyHint: true, openWorldHint: false },
     run: async (a, t) => {
       if ((a.inbox_only || a.page !== undefined) && !companion(t)) throw new ToolError('Inbox and numbered pages require Paperless-ngx.');
       if (a.page !== undefined && a.cursor !== undefined) throw new ToolError('Choose page or cursor.');
       if (a.page_size !== undefined && a.limit !== undefined) throw new ToolError('Choose page_size or limit.');
       const parts = [a.query ?? ''];
-      for (const tag of a.tags ?? []) parts.push(term('tag', tag));
+      const ngx = companion(t);
+      if (ngx && a.cursor !== undefined && (!/^p[1-9]\d*$/.test(a.cursor) || !Number.isSafeInteger(Number(a.cursor.slice(1)))))
+        throw new ToolError('Invalid page cursor.');
+      if (a.similar_to_document_id && a.query?.trim()) throw new ToolError('Choose similarity or query.');
+      if (!ngx) for (const tag of a.tags ?? []) parts.push(term('tag', tag));
       if (a.correspondent) parts.push(term('correspondent', a.correspondent));
       if (a.document_type) parts.push(term('type', a.document_type));
       if (a.library) parts.push(term('library', a.library));
       const q = parts.join(' ').trim();
       const parsed = parseDocumentFilter({ q: q || undefined, createdFrom: a.created_from, createdTo: a.created_to, addedFrom: a.added_from, addedTo: a.added_to });
       const { filter, terms } = await applySearchSyntax(t.ctx, t.scope, parsed);
-      if (a.inbox_only) filter.inboxOnly = true;
+      if (ngx) {
+        if (terms.some((term) => term.problem)) throw new ToolError('Unresolved or unsupported search term.');
+        const refs = await companionFilters(t, a).catch(() => {
+          throw new ToolError('Check tag and storage path references and permissions.');
+        });
+        if (refs.all.length) filter.tagsAll = [...new Set([...(filter.tagsAll ?? []), ...refs.all])];
+        if (refs.none.length) filter.tagsNone = [...new Set([...(filter.tagsNone ?? []), ...refs.none])];
+        if (refs.any.length) filter.tagsAny = refs.any;
+        if (refs.path) filter.storagePath = refs.path;
+        if (a.inbox_only) filter.inboxOnly = true;
+        if (a.similar_to_document_id) {
+          await documentOf(t, a.similar_to_document_id);
+          filter.similarToDocumentId = a.similar_to_document_id;
+        }
+      }
       if (a.title_contains) {
         if (filter.titleQuery) throw new ToolError('Choose title_contains or a title term.');
         filter.titleQuery = a.title_contains;
@@ -328,7 +357,7 @@ export const TOOLS: ToolDef[] = [
         if (filter.asn !== undefined) throw new ToolError('Choose archive_serial_number or an asn term.');
         filter.asn = a.archive_serial_number;
       }
-      const res = await t.ctx.backend(t.scope).queryDocuments({ filter, page: a.page, sort: a.sort ?? (filter.query ? 'relevance' : '-created'), limit: a.limit ?? a.page_size ?? 10, cursor: a.cursor ?? null, withCount: true });
+      const res = await t.ctx.backend(t.scope).queryDocuments({ filter, page: a.page, sort: a.sort ?? (filter.query || filter.similarToDocumentId ? 'relevance' : '-created'), limit: a.limit ?? a.page_size ?? 10, cursor: a.cursor ?? null, withCount: true });
       const n = await namesFor(t);
       return {
         total: res.count,
@@ -527,7 +556,11 @@ export const TOOLS: ToolDef[] = [
       await meta.snapshot();
       let tags: string[] | undefined;
       if (a.tags || a.add_tags?.length || a.remove_tags?.length) {
-        const current = a.tags ?? (doc.tags ?? []).map((tid) => meta.tagName(tid)).filter((x): x is string => Boolean(x));
+        const current = a.tags ?? (doc.tags ?? []).map((tid) => {
+          const name = meta.tagName(tid);
+          if (!name) throw new ToolError('Cannot preserve an unknown tag. Refresh metadata before retrying.');
+          return name;
+        });
         const removed = new Set((a.remove_tags ?? []).map((x) => x.trim().toLowerCase()));
         tags = [...new Map([...current, ...(a.add_tags ?? [])].filter((x) => !removed.has(x.trim().toLowerCase())).map((x) => [x.trim().toLowerCase(), x.trim()])).values()];
       }
@@ -647,7 +680,8 @@ export const TOOLS: ToolDef[] = [
 
 /** The tools the scope may use (and that are available here). */
 export function toolsFor(t: Pick<ToolContext, 'ctx' | 'rag' | 'scope'>): ToolDef[] {
-  return TOOLS.filter((tool) => hasScope(t.scope, tool.scope) && (!tool.available || tool.available(t)));
+  return TOOLS.filter((tool) => hasScope(t.scope, tool.scope) && (!tool.available || tool.available(t)))
+    .map((tool) => tool.name === 'search_documents' ? { ...tool, input: companion(t) ? companionSearch : builtinSearch } : tool);
 }
 
 /** The JSON schema of a tool's input, as MCP lists it. */
@@ -677,7 +711,7 @@ export async function callTool(
     if (result instanceof BinaryResult) return { content: [result.block] };
     return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }], structuredContent: result };
   } catch (err) {
-    const message = err instanceof ToolError ? err.message : describeError(err);
+    const message = err instanceof ToolError ? err.message : companion(t) ? 'Companion request failed. Check permissions and current state.' : describeError(err);
     return { content: [{ type: 'text', text: message }], isError: true };
   }
 }

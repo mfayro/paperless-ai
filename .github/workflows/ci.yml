@@ -97,4 +97,12 @@ jobs:
             fi
             sleep 3
           done
+          export FIXTURE_READER_PASSWORD="$(openssl rand -hex 24)"
+          docker exec -i -e FIXTURE_READER_PASSWORD -w /usr/src/paperless/src fixture-ngx python3 manage.py shell <<'PY'
+          import os
+          from django.contrib.auth import get_user_model
+          from django.contrib.auth.models import Permission
+          reader = get_user_model().objects.create_user(username="reader", password=os.environ["FIXTURE_READER_PASSWORD"])
+          reader.user_permissions.add(Permission.objects.get(content_type__app_label="documents", codename="view_document"))
+          PY
           DISPOSABLE_NGX_PORT="$port" node --import tsx e2e/companion-check.ts

@@ -35,6 +35,20 @@ function resolve(rows: Item[], value: string) {
   if (matches.length !== 1) throw new Error('Missing or ambiguous reference');
   return matches[0].id;
 }
+export async function companionFilters(
+  t: ToolContext,
+  args: { tags?: string[]; any_tags?: string[]; exclude_tags?: string[]; storage_path?: string },
+) {
+  const tags = args.tags?.length || args.any_tags || args.exclude_tags ? await items(t, 'tags') : [];
+  const ids = (values?: string[]) => values?.map((value) => resolve(tags, value)) ?? [];
+  return {
+    all: ids(args.tags),
+    any: ids(args.any_tags),
+    none: ids(args.exclude_tags),
+    path: args.storage_path ? resolve(await items(t, 'storage_paths'), args.storage_path) : undefined,
+  };
+}
+
 async function save(
   t: ToolContext,
   k: Kind,

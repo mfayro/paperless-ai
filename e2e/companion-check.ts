@@ -8,15 +8,19 @@ const port = process.env.DISPOSABLE_NGX_PORT;
 const password = process.env.PAPERLESS_ADMIN_PASSWORD;
 assert(port && /^\d+$/.test(port) && password && /^[0-9a-f]{48}$/.test(password));
 const url = 'http://127.0.0.1:' + port;
-const response = await fetch(url + '/api/token/', {
-  method: 'POST',
-  redirect: 'error',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ username: 'fixture', password }),
-});
-assert(response.ok, 'Synthetic login failed: ' + response.status);
-const { token } = (await response.json()) as { token: string };
-assert(token);
+async function login(username: string, password: string) {
+  const response = await fetch(url + '/api/token/', {
+    method: 'POST',
+    redirect: 'error',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+  });
+  assert(response.ok, 'Synthetic login failed: ' + response.status);
+  const { token } = (await response.json()) as { token: string };
+  assert(token);
+  return token;
+}
+const token = await login('fixture', password);
 const h = await createHarness({ config: { paperless: { url, token } } });
 try {
   await h.login();
@@ -78,6 +82,52 @@ try {
   assert(batch.structuredContent.complete);
   assert((await h.ctx.paperless().getDocument(id)).tags.includes(rows[0].id));
   console.log('Note attribution, labels and batch read-back passed');
+  assert.equal((await call('search_documents', { any_tags: ['Checked'] })).structuredContent.total, 1);
+  assert.equal((await call('search_documents', { exclude_tags: ['Checked'] })).structuredContent.total, 0);
+  await call('create_metadata', { kind: 'storage_paths', name: 'Shelf', path: 'shelf' });
+  const moved = await call('bulk_edit_documents', { action: 'set_storage_path', document_ids: [id], value: 'Shelf' });
+  assert(moved.structuredContent.complete);
+  assert.equal((await call('search_documents', { storage_path: 'Shelf' })).structuredContent.total, 1);
+
+  const readerPassword = process.env.FIXTURE_READER_PASSWORD;
+  assert(readerPassword && /^[0-9a-f]{48}$/.test(readerPassword));
+  const readerToken = await login('reader', readerPassword);
+  const reader = await createHarness({ config: { paperless: { url, token: readerToken } } });
+  try {
+    await reader.login();
+    // Give the MCP key more rights than the underlying account to check both boundaries independently.
+    const grant = reader.ctx.repos.apiKeys.create(reader.ctx.repos.users.byUsername('admin')!.id, {
+      name: 'restricted backend',
+      scopes: ['mcp', 'read', 'write', 'mcpFiles', 'mcpNotes'],
+    });
+    async function check(name: string, args: Record<string, unknown>, denied: boolean) {
+      const r = await reader.inject({
+        method: 'POST',
+        url: '/mcp',
+        headers: { authorization: 'Bearer ' + grant.key },
+        payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
+      });
+      const result = r.json().result;
+      assert(r.statusCode === 200 && result && Boolean(result.isError) === denied, 'Unexpected reader result: ' + name);
+    }
+    const setOwner = (owner: number | null) =>
+      h.ctx.paperless().req('/documents/' + id + '/', { method: 'PATCH', body: { owner } });
+    await setOwner(null);
+    await check('get_document_content', { id }, false);
+    await check('download_document', { id, original: true }, false);
+    await check('add_document_note', { document_id: id, note: 'Denied' }, true);
+    assert.equal((await call('list_document_notes', { document_id: id })).structuredContent.notes.length, 1);
+    const users = await h.ctx.paperless().listAll<{ id: number; username: string }>('/users/');
+    const admin = users.find((user) => user.username === 'fixture');
+    assert(admin);
+    await setOwner(admin.id);
+    await check('get_document_content', { id }, true);
+    await check('download_document', { id, original: true }, true);
+    await check('list_document_notes', { document_id: id }, true);
+    console.log('Restricted reader and owner isolation passed');
+  } finally {
+    await reader.close();
+  }
 } finally {
   await h.close();
 }

@@ -65,6 +65,8 @@ describe('MCP server', () => {
     const search = (await reader.listTools()).tools.find((t) => t.name === 'search_documents')!;
     expect(search.annotations).toMatchObject({ readOnlyHint: true });
     expect(search.inputSchema).toMatchObject({ type: 'object', properties: { query: { type: 'string' } } });
+    expect(search.inputSchema.properties).not.toHaveProperty('any_tags');
+    expect((await call(reader, 'search_documents', { exclude_tags: ['Done'] })).isError).toBe(true);
     // A tool beyond the key's permissions does not exist for it.
     await expect(reader.callTool({ name: 'delete_document', arguments: { id: 1 } })).rejects.toThrow(/Unknown tool/);
     await reader.close();
@@ -374,6 +376,57 @@ describe('Paperless-ngx companion tools', () => {
     });
     return connect(await listen(), await newKey(scopes));
   }
+  it('combines exact filters across pages and rejects ambiguous or invalid references before listing', async () => {
+    const c = await companionClient(['mcp', 'read']);
+    try {
+      const tag = h.paperless.addTag('Review');
+      const done = h.paperless.addTag('Done');
+      const other = h.paperless.addTag('Review later');
+      h.paperless.addStoragePath('Shelf', 9);
+      for (const id of [43, 44]) h.paperless.addDocument({ id, tags: [tag.id], storage_path: 9 });
+      h.paperless.addDocument({ id: 45, tags: [tag.id, done.id], storage_path: 9 });
+      h.paperless.addDocument({ id: 46, tags: [other.id], storage_path: 9 });
+      h.paperless.addDocument({ id: 47, tags: [tag.id] });
+      const args = { any_tags: [String(tag.id)], exclude_tags: ['Done'], storage_path: 'Shelf', limit: 1 };
+      const first = (await call(c, 'search_documents', args)).structuredContent!;
+      expect(first).toMatchObject({ total: 2, next_cursor: 'p2' });
+      const last = (await call(c, 'search_documents', { ...args, cursor: first.next_cursor })).structuredContent!;
+      expect(last.next_cursor).toBeNull();
+      const ids = [first, last].map((page) => (page.documents as { id: number }[])[0].id);
+      expect(ids.sort()).toEqual([43, 44]);
+      expect((await call(c, 'search_documents', { tags: ['Review', 'Done'] })).structuredContent).toMatchObject({ total: 1 });
+      await call(c, 'search_documents', { similar_to_document_id: 42 });
+      expect(h.paperless.calls('GET', '/api/documents/').at(-1)?.query).toMatchObject({ more_like_id: '42' });
+      h.paperless.addTag(String(tag.id));
+      const count = h.paperless.calls('GET', '/api/documents/').length;
+      for (const bad of [
+        args, { cursor: 'p0' }, { cursor: 'bad' }, { tags: ['Rev'] }, { exclude_tags: ['Unknown'] },
+        { storage_path: 'missing' }, { library: 'other' }, { similar_to_document_id: 999 },
+        { query: 'example', similar_to_document_id: 42 },
+      ]) expect((await call(c, 'search_documents', bad)).isError).toBe(true);
+      expect(h.paperless.calls('GET', '/api/documents/')).toHaveLength(count);
+      expect(h.paperless.calls('DELETE')).toHaveLength(0);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it('keeps existing tags on incremental edits and refuses incomplete metadata', async () => {
+    const c = await companionClient(['mcp', 'read', 'write']);
+    try {
+      const one = h.paperless.addTag('One');
+      const two = h.paperless.addTag('Two');
+      h.paperless.addDocument({ id: 43, tags: [one.id] });
+      h.paperless.addDocument({ id: 44, tags: [one.id, 9999] });
+      expect((await call(c, 'update_document', { id: 43, add_tags: ['Two'] })).isError).toBeFalsy();
+      expect(h.paperless.docs.get(43)?.tags).toEqual([one.id, two.id]);
+      expect((await call(c, 'update_document', { id: 44, remove_tags: ['One'] })).isError).toBe(true);
+      expect(h.paperless.docs.get(44)?.tags).toEqual([one.id, 9999]);
+    } finally {
+      await c.close();
+    }
+  });
+
   it('paginates text without granting notes or file access to existing keys', async () => {
     const c = await companionClient(['mcp', 'read', 'write', 'delete']);
     try {
