@@ -1,7 +1,9 @@
 /** Synthetic stdio endpoint for testing MCP clients. No external archive or persistent credentials. */
 import { createInterface } from 'node:readline';
-import { createHarness } from '../test/helpers/appHarness.js';
-import { makePdf } from '../test/helpers/pdf.js';
+// The stdio channel must contain only JSON-RPC, including during module initialization.
+process.env.LOG_LEVEL = 'silent';
+const { createHarness } = await import('../test/helpers/appHarness.js');
+const { makePdf } = await import('../test/helpers/pdf.js');
 
 const h = await createHarness({ archive: 'paperless', memoryDb: true });
 try {
