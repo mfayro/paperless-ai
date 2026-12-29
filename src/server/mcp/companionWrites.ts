@@ -15,9 +15,12 @@ const common = {
   tags: labels.optional(),
   correspondent: label.optional(),
   document_type: label.optional(),
+  storage_path_template: z.string().trim().min(1).max(1024).optional(),
   storage_path: label.optional().describe('Existing storage path name or ID'),
   archive_serial_number: z.number().int().nonnegative().optional(),
-  custom_fields: z.record(label, z.union([z.string().max(10000), z.number(), z.boolean(), z.null()])).optional(),
+  custom_fields: z
+    .record(label, z.union([z.string().max(10000), z.number(), z.boolean(), z.array(id).min(1).max(100), z.null()]))
+    .optional(),
   create_missing_metadata: z
     .boolean()
     .default(false)
@@ -86,6 +89,29 @@ async function prepare(t: ToolContext, a: Omit<Fields, 'id'>, doc?: ArchiveDocum
         fields.delete(field.id);
         continue;
       }
+      if (field.data_type === 'documentlink') {
+        const ids = z
+          .array(id)
+          .min(1)
+          .max(100)
+          .parse(Array.isArray(raw) ? raw : [raw]);
+        if (!hasScope(t.scope, 'read') || ids.includes(doc?.id ?? 0) || new Set(ids).size !== ids.length) throw new Error();
+        for (const target of ids) await t.ctx.backend(t.scope).getDocument(target);
+        fields.set(field.id, ids);
+        continue;
+      }
+      if (Array.isArray(raw)) throw new Error();
+      // The AI suggestion converter normalizes whitespace and rounds. Preserve manual input.
+      if (field.data_type === 'string') {
+        if (String(raw).length > 128) throw new Error();
+        fields.set(field.id, String(raw));
+        continue;
+      }
+      if (field.data_type === 'integer') {
+        if (!/^[+-]?\d+$/.test(String(raw)) || !Number.isSafeInteger(Number(raw))) throw new Error();
+        fields.set(field.id, Number(raw));
+        continue;
+      }
       let value = String(raw);
       if (field.data_type === 'select') {
         const matches = (field.extra_data?.select_options ?? []).filter((o) =>
@@ -101,11 +127,6 @@ async function prepare(t: ToolContext, a: Omit<Fields, 'id'>, doc?: ArchiveDocum
     patch.custom_fields = [...fields].map(([field, value]) => ({ field, value }));
   }
   const api = t.ctx.paperless();
-  if (a.storage_path) {
-    const path = find(await api.listAll<Ref>('/storage_paths/'), a.storage_path);
-    if (!path) throw new Error();
-    patch.storage_path = path.id;
-  }
   const canCreate = a.create_missing_metadata && hasScope(t.scope, 'metadata') && hasScope(t.scope, 'mcpManage');
   // Resolve every reference before creating any missing labels. The API has no multi-request transaction.
   const pending: (() => Promise<void>)[] = [];
@@ -121,6 +142,21 @@ async function prepare(t: ToolContext, a: Omit<Fields, 'id'>, doc?: ArchiveDocum
       target.id = id.parse(result.id);
     });
     return target;
+  }
+  if (a.storage_path_template && !a.storage_path) throw new Error();
+  if (a.storage_path) {
+    const path = find(await api.listAll<Ref>('/storage_paths/'), a.storage_path);
+    if (path && !a.storage_path_template) patch.storage_path = path.id;
+    else if (!path && canCreate && a.storage_path_template && !/^\d+$/.test(a.storage_path)) {
+      pending.push(async () => {
+        const created = await api.req<Ref>('/storage_paths/', {
+          method: 'POST',
+          signal: t.signal,
+          body: { name: a.storage_path, path: a.storage_path_template },
+        });
+        patch.storage_path = id.parse(created.id);
+      });
+    } else throw new Error();
   }
   const links: Partial<Record<'correspondent' | 'document_type', Ref>> = {};
   for (const k of ['correspondent', 'document_type'] as const) {

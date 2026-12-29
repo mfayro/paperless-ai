@@ -49,7 +49,7 @@ function originAllowed(req: FastifyRequest): boolean {
 const rpcError = (reply: FastifyReply, status: number, code: number, message: string) => reply.code(status).send({ jsonrpc: '2.0', id: null, error: { code, message } });
 
 export const mcpRoutes =
-  ({ ctx, rag }: Services, oauthEnabled = false): FastifyPluginAsync =>
+  ({ ctx, rag }: Services, oauthEnabled = false, oauthDelete = false): FastifyPluginAsync =>
   async (app) => {
     // JSON-RPC answers to bodies that are no JSON (instead of the API's error format).
     app.removeContentTypeParser('application/json');
@@ -114,7 +114,7 @@ export const mcpRoutes =
                 title: tool.title,
                 description: tool.description,
                 inputSchema: inputSchema(tool),
-                ...(oauthEnabled && ctx.archiveMode() === 'paperless' && tool.scope !== 'delete' && !tool.required?.includes('delete')
+                ...(oauthEnabled && ctx.archiveMode() === 'paperless' && (oauthDelete || (tool.scope !== 'delete' && !tool.required?.includes('delete')))
                   ? { _meta: { securitySchemes: [{ type: 'oauth2', scopes: [...new Set(['mcp', 'read', tool.scope, ...(tool.required ?? [])])] }] } }
                   : {}),
                 annotations: { title: tool.title, ...tool.annotations },

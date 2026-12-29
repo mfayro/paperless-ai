@@ -3,10 +3,11 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from '../context.js';
 import { oauthStore } from './oauthStore.js';
-import { endpoint, mappedAccess, scopes } from './oauth.js';
+import { endpoint, mappedAccess, scopes as standardScopes } from './oauth.js';
 
 const settings = z.strictObject({
   persist: z.boolean().default(false),
+  allowDelete: z.boolean().optional(),
   origin: endpoint.refine((v) => new URL(v).origin === v),
   redirectUri: endpoint,
   clientId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
@@ -26,6 +27,7 @@ function config() {
 // One pre-registered public client, one local grant. No externally supplied registration or key URLs.
 export async function embeddedOAuth(app: FastifyInstance, ctx: AppContext) {
   const cfg = config();
+  const scopes = cfg.allowDelete ? [...standardScopes, 'delete'] as const : standardScopes;
   const { default: Provider, errors } = await import('oidc-provider');
   const resource = cfg.origin + '/mcp';
   const path = '/.well-known/oauth-protected-resource/mcp';
@@ -36,10 +38,11 @@ export async function embeddedOAuth(app: FastifyInstance, ctx: AppContext) {
   if (!/^https:\/\/[a-zA-Z0-9.\-:[\]]+$/.test(callbackUrl.origin))
     throw new Error('Invalid callback origin');
   const callbackSource = callbackUrl.origin + callbackUrl.pathname.replace(/;/g, '%3B').replace(/,/g, '%2C');
-  const access = (scope: string) => (ctx.archiveMode() === 'paperless' ? mappedAccess(ctx, cfg, scope) : null);
+  const access = (scope: string) => (ctx.archiveMode() === 'paperless' ? mappedAccess(ctx, cfg, scope, scopes) : null);
   const account = () => String(cfg.userId) + '.' + ctx.repos.users.byId(cfg.userId)?.token_version;
   const jwk = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ format: 'jwk' });
-  const store = oauthStore(ctx, JSON.stringify(cfg), cfg.persist);
+  // Preserve the existing storage namespace when the new optional grant is disabled.
+  const store = oauthStore(ctx, JSON.stringify({ ...cfg, allowDelete: cfg.allowDelete || undefined }), cfg.persist);
   app.addHook('onClose', async () => store.close());
   const provider = new Provider(cfg.origin, {
     adapter: store.adapter,
@@ -203,6 +206,7 @@ export async function embeddedOAuth(app: FastifyInstance, ctx: AppContext) {
               metadata: 'Metadaten verwalten',
               upload: 'Dokumente hochladen',
               write: 'Änderungen speichern',
+              delete: 'Dokumente löschen sowie Notizen und Metadaten unwiderruflich entfernen',
               chat: 'Archivchat verwenden',
               offline_access: 'Zugriff ohne erneute Anmeldung verlängern',
             };

@@ -8,16 +8,19 @@ const label = z.string().trim().min(1).max(256);
 const kind = z.enum(['tags', 'correspondents', 'document_types', 'storage_paths', 'custom_fields']);
 type Kind = z.infer<typeof kind>;
 const algorithm = z.enum(['none', 'any', 'all', 'exact', 'regex', 'fuzzy', 'auto']);
-const options = z.array(z.union([z.string(), z.object({ id: z.string().optional(), label: z.string() }).passthrough()]));
+const options = z
+  .array(z.union([z.string(), z.object({ id: z.string().optional(), label: z.string() }).passthrough()]).nullable())
+  .transform((values) => values.filter((x) => x !== null));
 const row = z.object({
   id,
   name: z.string(),
+  path: z.string().nullish(),
   color: z.string().nullish(),
   parent: id.nullish(),
   is_inbox_tag: z.boolean().nullish(),
   document_count: z.number().nullish(),
   data_type: z.string().optional(),
-  extra_data: z.object({ select_options: options.optional() }).passthrough().nullish(),
+  extra_data: z.object({ select_options: options.nullish() }).passthrough().nullish(),
   matching_algorithm: z.number().nullish(),
   match: z.string().nullish(),
   is_insensitive: z.boolean().nullish(),
@@ -48,11 +51,20 @@ function resolve(rows: Item[], value: string) {
 }
 export async function companionFilters(
   t: ToolContext,
-  args: { tags?: string[]; any_tags?: string[]; exclude_tags?: string[]; storage_path?: string },
+  args: {
+    tags?: string[];
+    any_tags?: string[];
+    exclude_tags?: string[];
+    storage_path?: string;
+    correspondent?: string;
+    document_type?: string;
+  },
 ) {
   const tags = args.tags?.length || args.any_tags || args.exclude_tags ? await items(t, 'tags') : [];
   const ids = (values?: string[]) => values?.map((value) => resolve(tags, value)) ?? [];
   return {
+    correspondent: args.correspondent ? resolve(await items(t, 'correspondents'), args.correspondent) : undefined,
+    documentType: args.document_type ? resolve(await items(t, 'document_types'), args.document_type) : undefined,
     all: ids(args.tags),
     any: ids(args.any_tags),
     none: ids(args.exclude_tags),
@@ -123,32 +135,91 @@ async function save(t: ToolContext, k: Kind, fields: Changes, name?: string, ite
   return { [current ? 'updated' : 'created']: row.parse(result) };
 }
 
-const bulk = z.strictObject({
-  document_ids: z.array(id).min(1).max(50),
-  action: z.enum(['modify_tags', 'set_correspondent', 'set_document_type', 'set_storage_path']),
+const actions = [
+  'modify_tags',
+  'add_tags',
+  'remove_tags',
+  'set_correspondent',
+  'set_document_type',
+  'set_storage_path',
+  'reprocess',
+] as const;
+export const bulk = z.strictObject({
+  document_ids: z.array(id).min(1).max(100),
+  action: z.enum([...actions, 'delete']),
   value: label.optional(),
   add_tags: z.array(label).max(100).optional(),
   remove_tags: z.array(label).max(100).optional(),
-  create_missing_metadata: z.literal(false).optional(),
+  create_missing_metadata: z.boolean().optional(),
+  storage_path_template: z.string().trim().min(1).max(1024).optional(),
+  confirm: z.literal(true).optional().describe('Required for delete and reprocess'),
 });
+export const restrictedBulk = bulk.extend({ action: z.enum(actions) });
+
 async function batch(a: z.infer<typeof bulk>, t: ToolContext) {
-  const tags = a.action === 'modify_tags';
-  if (new Set(a.document_ids).size !== a.document_ids.length) throw new Error();
+  const ids = a.document_ids;
+  if (new Set(ids).size !== ids.length) throw new Error();
+  if (a.action === 'delete' || a.action === 'reprocess') {
+    if (!a.confirm || a.add_tags || a.remove_tags || a.value || a.create_missing_metadata || a.storage_path_template)
+      throw new Error();
+    if (a.action === 'delete' && !hasScope(t.scope, 'delete')) throw new Error();
+    for (const target of ids) await t.ctx.backend(t.scope).getDocument(target);
+    if (a.action === 'reprocess') {
+      const api = t.ctx.paperless();
+      const modern = (api.negotiatedVersion ?? 9) >= 10;
+      const reply = await api.req<unknown>(modern ? '/documents/reprocess/' : '/documents/bulk_edit/', {
+        method: 'POST',
+        signal: t.signal,
+        body: modern ? { documents: ids } : { documents: ids, method: 'reprocess', parameters: {} },
+      });
+      const task = z.object({ task_id: label }).safeParse(reply);
+      return { action: a.action, accepted: true, document_ids: ids, ...(task.success ? { task_id: task.data.task_id } : {}) };
+    }
+    const results = [];
+    for (const document_id of ids) {
+      if (t.signal?.aborted) break;
+      try {
+        await t.ctx.backend(t.scope).deleteDocument(document_id, t.origin);
+        t.ctx.events.emit({ type: 'document.deleted', id: document_id, origin: t.origin, libraryId: null });
+        results.push({ document_id, ok: true });
+      } catch {
+        results.push({ document_id, ok: false });
+      }
+    }
+    return { results, complete: results.length === ids.length && results.every((r) => r.ok) };
+  }
+  const tags = ['modify_tags', 'add_tags', 'remove_tags'].includes(a.action);
   if (tags ? a.value !== undefined || (!a.add_tags?.length && !a.remove_tags?.length) : !a.value || a.add_tags || a.remove_tags)
     throw new Error();
-  const rows = await items(
-    t,
-    tags
-      ? 'tags'
-      : a.action === 'set_correspondent'
-        ? 'correspondents'
-        : a.action === 'set_document_type'
-          ? 'document_types'
-          : 'storage_paths',
-  );
-  const add = (a.add_tags ?? []).map((v) => resolve(rows, v));
+  if ((a.action === 'add_tags' && a.remove_tags?.length) || (a.action === 'remove_tags' && a.add_tags?.length)) throw new Error();
+  const k = tags
+    ? 'tags'
+    : a.action === 'set_correspondent'
+      ? 'correspondents'
+      : a.action === 'set_document_type'
+        ? 'document_types'
+        : 'storage_paths';
+  const rows = await items(t, k);
   const remove = (a.remove_tags ?? []).map((v) => resolve(rows, v));
-  if (add.some((n) => remove.includes(n))) throw new Error();
+  const names = tags ? (a.add_tags ?? []) : a.value && a.value !== 'none' ? [a.value] : [];
+  const missing = new Map<string, string>();
+  for (const name of names) {
+    if (rows.some((r) => String(r.id) === name || r.name.toLowerCase() === name.toLowerCase())) {
+      if (remove.includes(resolve(rows, name))) throw new Error();
+    } else {
+      if (!a.create_missing_metadata || !hasScope(t.scope, 'metadata') || /^\d+$/.test(name)) throw new Error();
+      missing.set(name.toLowerCase(), name);
+    }
+  }
+  if (Boolean(a.storage_path_template) !== (k === 'storage_paths' && missing.size > 0)) throw new Error();
+  if (missing.size) {
+    for (const target of ids) await t.ctx.backend(t.scope).getDocument(target);
+    for (const name of missing.values()) {
+      const created = await save(t, k, { path: a.storage_path_template }, name);
+      rows.push(created.created);
+    }
+  }
+  const add = (a.add_tags ?? []).map((v) => resolve(rows, v));
   const value = a.value && a.value !== 'none' ? resolve(rows, a.value) : null;
   const results = [];
   for (const document_id of a.document_ids) {
@@ -212,6 +283,9 @@ export async function taskStatus(t: ToolContext, task_id: string, signal = t.sig
     status: z.string(),
     related_document_ids: z.array(id).nullish(),
     related_document: z.union([id, z.string().regex(/^\d+$/)]).nullish(),
+    input_data: z.object({ filename: z.string().nullish() }).nullish(),
+    task_file_name: z.string().nullish(),
+    file_name: z.string().nullish(),
     date_created: z.string().nullish(),
     date_done: z.string().nullish(),
   });
@@ -221,6 +295,7 @@ export async function taskStatus(t: ToolContext, task_id: string, signal = t.sig
     .filter((x) => x.task_id === task_id);
   if (matches.length !== 1) throw new Error();
   const x = matches[0];
+  const filename = x.input_data?.filename || x.task_file_name || x.file_name;
   return {
     task_id,
     status: x.status.toUpperCase(),
@@ -232,6 +307,9 @@ export async function taskStatus(t: ToolContext, task_id: string, signal = t.sig
         ? Number(x.related_document)
         : null,
     ...(x.related_document_ids ? { document_ids: x.related_document_ids } : {}),
+    ...(filename ? { file_name: filename.split(/[\\/]/).pop() } : {}),
+    // Never pass through task logs, which can include server paths or credentials.
+    result: x.status.toUpperCase() === 'SUCCESS' ? 'Processing completed' : 'Check task status',
     created: x.date_created,
     done: x.date_done,
   };
@@ -240,10 +318,19 @@ export async function taskStatus(t: ToolContext, task_id: string, signal = t.sig
 export const companionTools = [
   tool('get_instance_info', 'Read companion version and visible document count', z.strictObject({}), [], true, async (_, t) => {
     const info = await t.ctx.paperless().connect();
+    const managed = hasScope(t.scope, 'mcpManage');
+    const stats = managed
+      ? await t.ctx
+          .paperless()
+          .statistics()
+          .catch(() => ({}))
+      : {};
     return {
+      ...(managed ? { user: { id: info.user.id, username: info.user.username } } : {}),
+      paperless_version: info.serverVersion,
       version: info.serverVersion,
       api_version: info.apiVersion,
-      statistics: { documents_total: await t.ctx.backend(t.scope).countDocuments() },
+      statistics: { ...stats, documents_total: await t.ctx.backend(t.scope).countDocuments() },
     };
   }),
   tool(
@@ -263,10 +350,23 @@ export const companionTools = [
     [],
     true,
     async (a, t) => {
-      const found = (await items(t, a.kind)).filter(
-        (x) => !a.name_contains || x.name.toLowerCase().includes(a.name_contains.toLowerCase()),
-      );
-      return { kind: a.kind, count: found.length, items: found };
+      const rows = await items(t, a.kind);
+      const found = rows.filter((x) => !a.name_contains || x.name.toLowerCase().includes(a.name_contains.toLowerCase()));
+      return {
+        kind: a.kind,
+        count: found.length,
+        items: found.map((x) => ({
+          ...x,
+          ...(x.parent ? { parent_name: rows.find((r) => r.id === x.parent)?.name } : {}),
+          ...(x.matching_algorithm != null ? { matching: algorithm.options[x.matching_algorithm] } : {}),
+          ...(x.extra_data
+            ? {
+                default_currency: x.extra_data.default_currency,
+                select_options: x.extra_data.select_options?.map((o) => (typeof o === 'string' ? o : o.label)),
+              }
+            : {}),
+        })),
+      };
     },
   ),
   tool(
@@ -307,7 +407,7 @@ export const companionTools = [
   ),
   tool(
     'bulk_edit_documents',
-    'Edit existing labels or storage paths on up to 50 documents. Check each result. Use none to clear a field.',
+    'Edit up to 100 documents. Reprocessing requires confirm and only reports acceptance. Check each result. Use none to clear a field.',
     bulk,
     ['mcpManage', 'write'],
     false,

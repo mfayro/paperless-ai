@@ -112,15 +112,32 @@ export class PaperlessBackend implements DocumentBackend {
       fields: LIST_FIELDS.join(','),
     };
     const sort = q.sort ?? (q.filter.query ? 'relevance' : '-created');
-    if (sort !== 'relevance') query.ordering = sort;
-    const res = await this.client.req<Paginated<ArchiveDocument & { __search_hit__?: { highlights?: string } }>>('/documents/', { query });
+    if (q.companion) {
+      query.fields = 'id,title,created,added,tags,correspondent,document_type,storage_path,archive_serial_number,page_count,content';
+      query.truncate_content = 'true';
+    }
+    if (q.companion?.ordering) query.ordering = q.companion.ordering;
+    else if (sort !== 'relevance') query.ordering = sort;
+    const res = await this.client.req<Paginated<ArchiveDocument & { __search_hit__?: { highlights?: string; note_highlights?: string; score?: number } }>>('/documents/', { query });
     const snippets: Record<number, string> = {};
+    const hits: NonNullable<DocumentQueryResult['hits']> = {};
     for (const d of res.results) {
       const h = d.__search_hit__?.highlights;
       if (h) snippets[d.id] = h.replace(/<\/?span\b[^<>]*>/g, (m) => (m.startsWith('</') ? '</mark>' : '<mark>'));
+      if (q.companion) {
+        const hit = d.__search_hit__;
+        const excerpt = (h || d.content || '').replace(/<[^<>]*>/g, '').slice(0, 240);
+        hits[d.id] = {
+          ...(excerpt ? { excerpt } : {}),
+          ...(typeof hit?.score === 'number' ? { score: hit.score } : {}),
+          ...(q.companion.noteHighlights && hit?.note_highlights
+            ? { note_excerpt: hit.note_highlights.replace(/<[^<>]*>/g, '').slice(0, 240) } : {}),
+        };
+        delete d.content;
+      }
       delete d.__search_hit__;
     }
-    return { results: res.results, nextCursor: res.next ? `p${page + 1}` : null, count: res.count, snippets };
+    return { results: res.results, nextCursor: res.next ? `p${page + 1}` : null, count: res.count, snippets, ...(q.companion ? { hits } : {}) };
   }
 
   async facets(scope: AccessScope, filter: DocumentFilter): Promise<DocumentFacets> {

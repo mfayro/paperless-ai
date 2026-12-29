@@ -389,7 +389,8 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
       });
     }
   }
-  await app.register(mcpRoutes(services, Boolean(oauth)));
+  const oauthDelete = oauth?.metadata.scopes_supported.some((s: string) => s === 'delete');
+  await app.register(mcpRoutes(services, Boolean(oauth), oauthDelete));
   await app.register(backupRoutes(services));
 
   // Web UI (single page app)

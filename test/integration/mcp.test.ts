@@ -315,8 +315,8 @@ describe('MCP server with Paperless-ngx as the archive', () => {
       const read = await call(c, 'get_document', { id: doc.id });
       expect(read.isError, read.content[0].text).toBeFalsy();
       expect(read.structuredContent!.custom_fields).toEqual([
-        { name: 'Erledigt', type: 'boolean', value: true },
-        { name: 'Art', type: 'select', value: 'Strom' },
+        { name: 'Erledigt', type: 'boolean', value: true, data_type:'boolean', field_id:done.id },
+        { name: 'Art', type: 'select', value: 'Strom', data_type:'select', field_id:kind.id },
       ]);
       // Setting a select field by its label still finds the option.
       const changed = await call(c, 'update_document', { id: doc.id, custom_fields: { Art: 'Gas' } });
@@ -540,6 +540,167 @@ describe('Paperless-ngx companion tools', () => {
         expect(fields).toEqual(expect.arrayContaining(keys));
         expect(tool).toBeDefined();
       }
+    } finally {
+      await c.close();
+    }
+  });
+
+  it('reads back stale note responses once and limits embedded notes to authorized readers', async () => {
+    const c = await companionClient(['mcp', 'read', 'write', 'mcpNotes']);
+    try {
+      h.paperless.intercept = (r) => {
+        if (r.method === 'POST' && r.path.endsWith('/notes/')) {
+          h.paperless.docs.get(42)!.notes.push({ id: 9, note: 'fresh', created: '2026-01-01', user: 1 });
+          return { status: 200, body: [] };
+        }
+      };
+      expect((await call(c, 'add_document_note', { document_id: 42, note: 'fresh' })).structuredContent).toMatchObject({
+        notes: [{ id: 9, note: 'fresh' }],
+      });
+      expect((await call(c, 'get_document', { id: 42 })).structuredContent).toMatchObject({ notes: [{ id: 9 }] });
+      h.paperless.intercept = (r) => (r.method === 'GET' && r.path.endsWith('/notes/') ? { status: 403, body: {} } : undefined);
+      expect((await call(c, 'add_document_note', { document_id: 42, note: 'second' })).isError).toBe(true);
+      expect(h.paperless.calls('POST', '/api/documents/42/notes/')).toHaveLength(2);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it('returns paths and legacy pagination and forwards exact Paperless queries', async () => {
+    const c = await companionClient(['mcp', 'read']);
+    try {
+      h.paperless.addStoragePath('Shelf', 9);
+      h.paperless.docs.get(42)!.storage_path = 9;
+      const item = (await call(c, 'get_document', { id: 42, include_content: false })).structuredContent!;
+      expect(item).toMatchObject({ storage_path: 'Shelf', storage_path_id: 9 });
+      for (const field of ['notes', 'text', 'document_text', 'content']) expect(item).not.toHaveProperty(field);
+      expect(h.paperless.calls('GET', '/api/documents/42/notes/')).toHaveLength(0);
+      const page = (await call(c, 'search_documents', {})).structuredContent!;
+      expect(page).toMatchObject({
+        page: 1,
+        page_size: 25,
+        has_more: false,
+        documents: [{ storage_path: 'Shelf', storage_path_id: 9 }],
+      });
+      for (const sort of ['correspondent', 'document_type', 'page_count', 'archive_serial_number']) {
+        await call(c, 'search_documents', {
+          page_size: 100,
+          sort: '-' + sort,
+          query_mode: 'paperless',
+          query: 'title:sample AND other',
+        });
+        expect(h.paperless.calls('GET', '/api/documents/').at(-1)?.query).toMatchObject({
+          query: 'title:sample AND other',
+          page_size: '100',
+          ordering: '-' + sort + (['correspondent', 'document_type'].includes(sort) ? '__name' : ''),
+        });
+      }
+      expect((await call(c, 'search_documents', { page_size: 101 })).isError).toBe(true);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it('supports document links and refuses lossy manual values', async () => {
+    const c = await companionClient(['mcp', 'read', 'write']);
+    try {
+      h.paperless.addDocument({ id: 43 });
+      const link = h.paperless.addCustomField('Ref', 'documentlink');
+      h.paperless.addCustomField('Count', 'integer');
+      h.paperless.addCustomField('Code', 'string');
+      const edit = (custom_fields: Record<string, unknown>) => call(c, 'update_document', { id: 42, custom_fields });
+      for (const bad of [{ Ref: 42 }, { Ref: [43, 999] }, { Count: 1.2 }, { Code: 'a'.repeat(129) }])
+        expect((await edit(bad)).isError).toBe(true);
+      expect(h.paperless.patches(42)).toHaveLength(0);
+      expect((await edit({ Ref: 43 })).isError).toBeFalsy();
+      expect(h.paperless.docs.get(42)?.custom_fields).toEqual([{ field: link.id, value: [43] }]);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it('gates destructive batches and validates the whole request before side effects', async () => {
+    const c = await companionClient(['mcp', 'read', 'write', 'mcpManage']);
+    try {
+      const run = (args: Record<string, unknown>) => call(c, 'bulk_edit_documents', { document_ids: [42], ...args });
+      for (const a of [
+        { action: 'delete', confirm: true },
+        { action: 'reprocess' },
+        { action: 'add_tags', add_tags: ['new'], create_missing_metadata: true },
+      ])
+        expect((await run(a)).isError).toBe(true);
+      expect(h.paperless.calls('DELETE')).toHaveLength(0);
+      expect(h.paperless.calls('POST', '/api/tags/')).toHaveLength(0);
+      expect(h.paperless.calls('POST', '/api/documents/bulk_edit/')).toHaveLength(0);
+      expect(h.paperless.calls('POST', '/api/documents/reprocess/')).toHaveLength(0);
+      h.paperless.intercept = (r) =>
+        ['/api/documents/reprocess/', '/api/documents/bulk_edit/'].includes(r.path) ? { status: 200, body: {} } : undefined;
+      expect((await run({ action: 'reprocess', confirm: true })).structuredContent).toMatchObject({ accepted: true });
+    } finally {
+      await c.close();
+    }
+  });
+
+  it('creates labels once and accepts explicit deletion only with a delete grant', async () => {
+    const c = await companionClient(['mcp', 'read', 'write', 'mcpManage', 'metadata', 'delete']);
+    try {
+      h.paperless.addDocument({ id: 43 });
+      const run = (args: Record<string, unknown>) => call(c, 'bulk_edit_documents', { document_ids: [42, 43], ...args });
+      expect(
+        (await run({ action: 'add_tags', add_tags: ['new'], create_missing_metadata: true })).structuredContent,
+      ).toMatchObject({ complete: true });
+      expect(h.paperless.calls('POST', '/api/tags/')).toHaveLength(1);
+      expect((await run({ action: 'remove_tags', remove_tags: ['new'] })).structuredContent).toMatchObject({ complete: true });
+      expect((await run({ action: 'delete' })).isError).toBe(true);
+      expect((await run({ action: 'delete', confirm: true })).structuredContent).toMatchObject({ complete: true });
+    } finally {
+      await c.close();
+    }
+  });
+
+  it('exposes only scoped search evidence and safe task summaries', async () => {
+    const c = await companionClient(['mcp', 'read', 'upload', 'mcpManage']);
+    try {
+      h.paperless.intercept = (r) => {
+        if (r.path === '/api/documents/')
+          return {
+            status: 200,
+            body: {
+              count: 1,
+              next: null,
+              results: [
+                {
+                  id: 42,
+                  title: 'One',
+                  tags: [],
+                  __search_hit__: { score: 1.2, highlights: '<span>visible</span>', note_highlights: 'sensitive note' },
+                },
+              ],
+            },
+          };
+        if (r.path === '/api/tasks/')
+          return {
+            status: 200,
+            body: {
+              results: [
+                {
+                  task_id: 't',
+                  input_data: { filename: 'private/f.pdf' },
+                  result_data: { message: 'unfiltered internal detail' },
+                  related_document_ids: [42],
+                  status: 'success',
+                },
+              ],
+            },
+          };
+      };
+      const found = await call(c, 'search_documents', { query: 'visible' });
+      expect(found.structuredContent).toMatchObject({ documents: [{ score: 1.2, excerpt: 'visible' }] });
+      expect(JSON.stringify(found)).not.toContain('sensitive note');
+      const status = await call(c, 'get_task_status', { task_id: 't' });
+      expect(status.structuredContent).toMatchObject({ document_id: 42, file_name: 'f.pdf', result: 'Processing completed' });
+      expect(JSON.stringify(status)).not.toMatch(/unfiltered|private/);
+      expect((await call(c, 'get_instance_info')).structuredContent).toMatchObject({ statistics: { documents_inbox: 0 } });
     } finally {
       await c.close();
     }
@@ -777,11 +938,13 @@ describe('Paperless-ngx companion tools', () => {
       expect((await call(c, 'get_instance_info')).structuredContent).toMatchObject({ statistics: { documents_total: 1 } });
       expect((await call(c, 'get_task_status', { task_id: 'sample-task' })).structuredContent).toEqual({
         task_id: 'sample-task',
+        result:'Processing completed',
         status: 'SUCCESS',
         document_id: 42,
       });
       expect((await call(c, 'get_task_status', { task_id: 'new-task' })).structuredContent).toEqual({
         task_id: 'new-task',
+        result:'Processing completed',
         status: 'SUCCESS',
         document_id: 43,
         document_ids: [43],

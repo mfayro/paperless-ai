@@ -27,7 +27,10 @@ const policy = z.strictObject({
 export const scopes = ['mcp', 'read', 'write', 'mcpFiles', 'mcpNotes', 'mcpManage', 'metadata', 'upload', 'chat'] as const;
 export type Mapping = Pick<z.infer<typeof policy>, 'userId' | 'keyId' | 'keyPrefix'>;
 
-export function mappedAccess(ctx: AppContext, cfg: Mapping, scope: string) {
+export function mappedAccess(
+  ctx: AppContext, cfg: Mapping, scope: string,
+  allowed: readonly ((typeof scopes)[number] | 'delete')[] = scopes,
+) {
   const grants = new Set(scope.split(' '));
   const key = ctx.repos.apiKeys.get(cfg.keyId);
   if (
@@ -48,7 +51,7 @@ export function mappedAccess(ctx: AppContext, cfg: Mapping, scope: string) {
     via: 'apiKey',
     apiKeyId: key.id,
   };
-  const limited = { ...key, scopes: scopes.filter((s) => grants.has(s) && key.scopes.includes(s)) };
+  const limited = { ...key, scopes: allowed.filter((s) => grants.has(s) && key.scopes.includes(s)) };
   if (!limited.scopes.includes('mcp') || !limited.scopes.includes('read')) return null;
   return { principal, key: limited, access: scopeFor(ctx, principal, limited) };
 }

@@ -22,6 +22,7 @@ export async function connect(h, grant, host, renewalOnly = false) {
   h.ctx.repos.users.enableTotp(userId, timeStep() - 2, []);
   const config = {
     persist: true,
+    allowDelete: process.env.DISPOSABLE_DELETE === '1',
     origin,
     redirectUri,
     clientId,
@@ -94,7 +95,7 @@ export async function connect(h, grant, host, renewalOnly = false) {
         for (const [name, value] of [
           ['resource', origin + '/wrong'],
           ['redirect_uri', origin + '/other'],
-          ['scope', 'mcp read delete'],
+          ['scope', config.allowDelete ? 'mcp read admin' : 'mcp read delete'],
           ['client_id', 'other'],
           ['code_challenge_method', 'plain'],
         ]) {
@@ -181,7 +182,10 @@ export async function connect(h, grant, host, renewalOnly = false) {
         assert(next.access_token && next.refresh_token && next.refresh_token !== initial.refresh_token);
         const retry = await invoke(next.access_token, list);
         assert.equal(retry.statusCode, 200);
-        assert.deepEqual(retry.json().result.tools.map((tool) => tool.name), before);
+        assert.deepEqual(
+          retry.json().result.tools.map((tool) => tool.name),
+          before,
+        );
         assert.equal((await rotate(initial.refresh_token)).error, 'invalid_grant');
         console.log('PASS real expiry, 401, automatic refresh, same permissions, replay denied');
       } finally {
@@ -204,7 +208,9 @@ export async function connect(h, grant, host, renewalOnly = false) {
       },
       body: JSON.stringify({
         ...list,
-        params: { _meta: { 'io.modelcontextprotocol/protocolVersion': version, 'io.modelcontextprotocol/clientCapabilities': {} } },
+        params: {
+          _meta: { 'io.modelcontextprotocol/protocolVersion': version, 'io.modelcontextprotocol/clientCapabilities': {} },
+        },
       }),
     });
     assert.equal(modern.status, 200);
@@ -220,7 +226,9 @@ export async function connect(h, grant, host, renewalOnly = false) {
       params: { name: 'create_metadata', arguments: { kind: 'tags', name: 'Denied' } },
     });
     assert(denied.json().error || denied.json().result.isError);
-    const tokens = await authorize('mcp read write metadata mcpFiles mcpManage upload mcpNotes');
+    const tokens = await authorize(
+      'mcp read write metadata mcpFiles mcpManage upload mcpNotes' + (config.allowDelete ? ' delete' : ''),
+    );
     const refresh = async (refresh_token) =>
       (await post(meta.token_endpoint, { grant_type: 'refresh_token', refresh_token, resource })).json();
     await app.close();
@@ -231,7 +239,10 @@ export async function connect(h, grant, host, renewalOnly = false) {
     const renewed = await refresh(tokens.refresh_token);
     assert(renewed.refresh_token && renewed.refresh_token !== tokens.refresh_token && renewed.access_token);
     const names = (await invoke(renewed.access_token, list)).json().result.tools.map((x) => x.name);
-    assert(names.includes('upload_document') && !names.includes('delete_document_note'));
+    assert(names.includes('upload_document'));
+    for (const name of ['delete_document_note', 'delete_document', 'delete_metadata'])
+      assert.equal(names.includes(name), config.allowDelete);
+    assert(!tools.some((x) => x.name.startsWith('delete_')));
     console.log('PASS embedded OAuth with PKCE, read-only denial and rotated writer');
     return {
       invoke: (payload) => invoke(renewed.access_token, payload),
