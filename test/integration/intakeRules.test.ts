@@ -78,6 +78,20 @@ describe('watch folder guards', () => {
     expect(watchFolderProblem(makeTempDir('pai-consume-'), list)).toBeNull();
   });
 
+  it('guards both spellings of a protected folder when validating settings', () => {
+    const root = makeTempDir('pai-alias-');
+    try {
+      const data = fs.realpathSync(fs.mkdtempSync(path.join(root, 'data-')));
+      const alias = path.join(root, 'alias');
+      fs.symlinkSync(data, alias, 'junction');
+      for (const dir of [alias, data]) {
+        expect(watchFolderProblem(path.join(dir, 'child'), [alias], [], false)).toMatch(/uses itself/);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('is checked in the settings, for library folders and before every poll', async () => {
     const bad = await h.inject({ method: 'PUT', url: '/api/settings', headers: { cookie }, payload: { config: { archive: { builtin: { consumeDir: h.dataDir } } } } });
     expect(bad.statusCode).toBe(400);
