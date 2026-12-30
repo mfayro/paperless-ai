@@ -36,8 +36,50 @@ Die Konfiguration und Zugangsdaten sind ausschließlich für den Betreiber schre
 - Pro Intervall von 10 bis 3.600 Sekunden wird eine Datei oder ein ausstehender Auftrag verarbeitet. Unterstützt sind PDF, PNG, JPEG und TIFF bis zum kleineren Wert aus dem konfigurierten Uploadlimit und 32 MiB. Versteckte Dateien, Links und unbekannte Endungen bleiben im Lieferordner.
 - Nur vollständige OCR mit Text auf jeder Seite, mindestens 0,80 mittlerer Erkennungssicherheit je Seite und 20 bis 200.000 Zeichen kann automatisch weiterlaufen. Auch ein hoher Mittelwert garantiert keine fehlerfreie Belegnummer.
 - Die [Duplikatprüfung](mcp.md#dreistufige-duplikatprüfung-im-companion-modus) nutzt sichtbare Originalversionen und Archivtexte. Fehlende Prüfsummen oder leere Archivtexte halten neue Belege zur Prüfung zurück. Ein Vollabgleich liest bis zu 10.000 sichtbare Dokumente pro Beleg. Verdeckte oder zeitgleich eingehende Dokumente können fehlen.
-- Ein eindeutiger Verweis wie `Rechnung Nr. 4711` oder `Invoice AB-10595` startet den IMAP-Abgleich über TLS. Der Dienst öffnet den konfigurierten Ordner mit EXAMINE und liest die neuesten 1 bis 500 Nachrichtenhüllen je Ordner. Er vergleicht nur Betreffwörter lokal. Keine Nachrichtentexte oder Anhänge, keine Markierung als gelesen. Keine Suche mit OCR-Text beim Mailanbieter.
-- Nur ein einzelner Treffer in diesem Ausschnitt kann mit `autoImport: true` den Upload auslösen. Eine Nummer im Betreff ist kein Identitätsnachweis. Gleichlautende Nummern bei verschiedenen Absendern können zu Fehlzuordnungen führen. Vertrauenswürdige Ordner eingrenzen und zunächst im Prüfmodus arbeiten. Die Zuordnung bleibt im lokalen Status. Übermittelt wird nur die Originaldatei unter ihrem Dateinamen. Die weitere Ablage einschließlich Inbox-Tags bestimmt Paperless-ngx.
+- Ein eindeutiger Verweis wie `Rechnung Nr. 4711` oder `Invoice AB-10595` startet den IMAP-Abgleich über TLS. Im Standardmodus öffnet der Dienst den konfigurierten Ordner mit EXAMINE und liest die neuesten 1 bis 500 Nachrichtenhüllen je Ordner. Er vergleicht nur Betreffwörter lokal. Ohne Inhaltsfreigabe liest er keine Nachrichtentexte und Anhänge. Die Abfrage setzt keine Gelesen-Markierung. Keine Suche mit OCR-Text beim Mailanbieter.
+- Nur ein einzelner Treffer in diesem Ausschnitt kann mit `autoImport: true` den Upload auslösen. Eine Nummer im Betreff ist kein Identitätsnachweis. Gleichlautende Nummern bei verschiedenen Absendern können zu Fehlzuordnungen führen. Vertrauenswürdige Ordner eingrenzen und zunächst im Prüfmodus arbeiten. Die Zuordnung bleibt im lokalen Status. Übermittelt wird die Originaldatei unter ihrem Dateinamen, optional mit bestätigten Metadaten. Die weitere Ablage einschließlich Inbox-Tags bestimmt Paperless-ngx.
+
+## Erweiterter Postfachabgleich
+
+Pro Konto aktiviert `"matchContent": true` den Zugriff auf Nachrichten und Anhänge. Ohne dieses Feld bleibt der bisherige Vergleich der Betreffzeilen aktiv. Mit einem kleinen `limit` und einem eigens dafür vorgesehenen Ordner beginnen. Bei jedem Scan werden die letzten Nachrichten dieses Ausschnitts erneut abgerufen, auch wenn der Betreff bereits passt.
+
+- Die IMAP-Verbindung liest Nachrichten mit `BODY.PEEK` und schließt vor der lokalen Auswertung. Der Dienst verarbeitet die Daten im Arbeitsspeicher. Er öffnet keine externen Links und entpackt keine Archive.
+- Als Treffer zählen das vollständige Belegnummern-Token im Betreff, im Nachrichtentext einschließlich in Text umgewandelter HTML-Nachrichten, in UTF-8-Textanhängen oder in einer PDF-Textebene. Für PDF ohne Textebene, JPEG, PNG und TIFF wird lokale OCR verwendet. Bei gemischten PDFs kann eine nur teilweise vorhandene Textebene Treffer verdecken. Eingebettete Grafiken und sonstige Dateiformate werden nicht nach Text durchsucht.
+- Ein bytegleicher Anhang kann auch ohne erkannte Belegnummer zugeordnet werden. Bei mehreren Nummern bleibt der Scan zur Prüfung liegen. Mehrere Hinweise aus derselben Nachricht zählen gemeinsam als ein Treffer. Treffen mehrere Nachrichten zu, bleibt der Fall offen.
+- Grenzen pro Scan sind 8 MiB je Nachricht, insgesamt 32 MiB Nachrichten inklusive MIME-Kodierung, 50 Anhänge und vier OCR-Vorgänge für Anhänge. Pro geprüftem PDF oder OCR-Anhang sind bis zu zehn Seiten zulässig. Eine engere OCR-Grenze bleibt wirksam. Bei erkannten Überschreitungen, unvollständigem Abruf oder unsicherer Anhang-OCR wird der Scan mit `mail_error` zurückgehalten.
+- Im Fallstatus zeigt `mail.evidence` die Trefferarten `subject`, `body`, `attachment_text`, `attachment_ocr` oder `attachment_bytes`. Es werden weder Nachrichten noch Anhänge ins Archiv kopiert.
+
+## Persönliches Regelgedächtnis
+
+Mit `"rulesFile": "/rules/approved.json"` auf oberster Ebene der Eingangskonfiguration wird ein eigener Regelsatz für diesen Eingang verbindlich. Der Dienst liest die Datei vor jeder Entscheidung neu. Sie bleibt lokal und übersteht Neustarts. Nur der Betreiber soll sie ändern können. Einen privaten Ordner außerhalb der Scanablage verwenden, die Datei ohne Schreibrecht für Gruppe und andere bereitstellen und Änderungen per atomarem Umbenennen übernehmen. Die Datei darf kein symbolischer Link sein.
+
+Beispiel für einen ausdrücklich bestätigten Ablagewunsch mit vorhandenen IDs des Zielarchivs
+
+```json
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "material",
+      "approved": true,
+      "account": "test",
+      "sender": "orders@example.invalid",
+      "scanContains": ["Example Supplies", "Invoice"],
+      "action": {
+        "type": "assign",
+        "fields": { "tags": [12], "document_type": 4, "correspondent": 8, "storage_path": 3 }
+      }
+    }
+  ]
+}
+```
+
+1. Nach einer geprüften Entscheidung die gewünschten Merkmale und IDs als Regel aufnehmen. Mit `approved: false` bleibt sie inaktiv. Eine Nachricht oder ein Scan kann keine Regel anlegen oder bestätigen.
+2. Die Kennung des Kontos, die vollständige Absenderadresse und alle Textfragmente im Scan müssen passen. Großschreibung und mehrfacher Leerraum im Scan sind unerheblich. Die Absenderangabe der Nachricht ist kein Echtheitsnachweis. Vertrauenswürdige Ordner und aussagekräftige Textmerkmale verwenden.
+3. Im Prüfmodus zuerst `rule`, `revision` und `proposed` in der Statusdatei prüfen. Erst mit separat aktiviertem `autoImport` werden die gewählten IDs beim Upload mitgegeben. Für eine dauerhafte Rückfrage die Aktion durch `{"type":"review"}` ersetzen.
+4. Zum Widerruf `approved` auf `false` setzen. Das betrifft zukünftige Vorgänge. Frühere Dokumente und bereits eingereichte Aufträge bleiben erhalten. Den Regelpfad bei einem Widerruf beibehalten, da das Entfernen von `rulesFile` den bisherigen Ablauf ohne Regelpflicht wiederherstellt.
+
+Bei fehlender Übereinstimmung (`no_rule`), mehreren passenden Regeln (`conflicting_rules`), einer Prüfregel (`rule_review`), ungültigen Regeln (`rules_error`) oder geänderter Fassung vor dem Upload (`rules_changed`) erfolgt keine Übermittlung. Höchstens 200 Regeln mit eindeutigen IDs und 256 KiB Dateigröße. Es gibt keine automatische Übernahme von Chat-Erinnerungen oder unbestätigten Vorschlägen.
 
 ## Kontrolle und Rückweg
 

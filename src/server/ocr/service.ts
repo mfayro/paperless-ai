@@ -485,7 +485,7 @@ export class OcrService {
    * is stored with a document; the caller records the text, so a document with it is not read again.
    * Works whether OCR of the own documents is on or not – the models load on demand.
    */
-  async readFile(bytes: Uint8Array, opts: { label: string; signal?: AbortSignal }): Promise<OcrResult> {
+  async readFile(bytes: Uint8Array, opts: { label: string; signal?: AbortSignal; maxPages?: number }): Promise<OcrResult> {
     if (!(await this.isAvailable()))
       throw new UserError('OCR is not available in this installation (onnxruntime-node, sharp or @hyzyla/pdfium missing)');
     const preset = OCR_QUALITY_PRESETS[this.cfg.quality];
@@ -494,7 +494,7 @@ export class OcrService {
     try {
       return await this.getEngine().run(
         bytes,
-        { dpi: preset.dpi, maxPages: this.cfg.maxPages },
+        { dpi: preset.dpi, maxPages: opts.maxPages ? Math.min(opts.maxPages, this.cfg.maxPages || opts.maxPages) : this.cfg.maxPages },
         (page, pages) => Object.assign(active, { page, pages }),
         opts.signal,
       );

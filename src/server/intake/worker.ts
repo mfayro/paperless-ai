@@ -8,6 +8,7 @@ import { logger } from '../logger.js';
 import { taskStatus } from '../mcp/companion.js';
 import type { OcrService } from '../ocr/service.js';
 import { checkDuplicates } from '../processing/duplicates.js';
+import { readMemory, selectRules } from './rules.js';
 import { intakeConfig, matchMail, references, type IntakeConfig } from './mail.js';
 
 const log = logger.child({ module: 'intake' });
@@ -99,16 +100,38 @@ export class ScanIntake {
         check.match.reason, { ...details, existing_id: check.match.existing_id });
       if (!check.coverage.checksums || check.coverage.missing_archive_text) return finish('review', 'incomplete_archive', details);
       const refs = references(result.text);
-      if (refs.length !== 1) return finish('review', 'unclear_reference', details);
+      const extended = accounts.some(a => a.matchContent);
+      if (refs.length > 1 || (!refs.length && !extended)) return finish('review', 'unclear_reference', details);
       stage = 'mail_error';
-      const hits = await this.lookup(accounts, refs[0], signal);
+      const hits = extended
+        ? await this.lookup(accounts, refs[0] ?? '', signal, { digest, ocr: this.ocr })
+        : await this.lookup(accounts, refs[0], signal);
       if (hits.length !== 1) return finish('review', hits.length ? 'ambiguous_mail' : 'no_mail', details);
-      details.mail = hits[0];
+      const hit = hits[0];
+      details.mail = { account: hit.account, uidValidity: hit.uidValidity, uid: hit.uid, evidence: hit.evidence };
+      const form = new FormData();
+      const rulesFile = this.config.rulesFile;
+      if (rulesFile) {
+        stage = 'rules_error';
+        const book = await readMemory(rulesFile);
+        details.revision = book.revision;
+        const matches = selectRules(book, hit, result.text);
+        if (matches.length !== 1) return finish('review', matches.length ? 'conflicting_rules' : 'no_rule', details);
+        const { id, action } = matches[0];
+        details.rule = id;
+        if (action.type === 'review') return finish('review', 'rule_review', details);
+        details.proposed = action.fields;
+        for (const tag of action.fields.tags ?? []) form.append('tags', String(tag));
+        for (const field of ['document_type', 'correspondent', 'storage_path'] as const) {
+          const value = action.fields[field];
+          if (value) form.append(field, String(value));
+        }
+      }
       if (!autoImport) return finish('review', 'matched', details);
       stage = 'changed';
       const current = await loadScan(path, data.length);
       if (!current.equals(data) || api !== this.ctx.paperless() || this.ctx.archiveMode() !== 'paperless') throw new Error();
-      const form = new FormData();
+      if (rulesFile && (await readMemory(rulesFile)).revision !== details.revision) return finish('review', 'rules_changed', details);
       form.append('document', new Blob([new Uint8Array(data)]), file.name);
       await record(active, { ...details, status: 'unconfirmed', target });
       signal.throwIfAborted();
