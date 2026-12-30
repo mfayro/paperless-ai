@@ -3,6 +3,8 @@
  * interface; common.ts holds the words used everywhere (Save, Cancel, Library …).
  * Style: informal "du", „…“ quotes, the glossary in common.ts.
  */
+import intakeReview from './intakeReview.js';
+import intakeRules from './intakeRules.js';
 import common from './common.js';
 import settings from './settings.js';
 import libraries from './libraries.js';
@@ -16,6 +18,8 @@ import backup from './backup.js';
 
 export const de: Record<string, string> = {
   ...common,
+  ...intakeRules,
+  ...intakeReview,
   ...settings,
   ...libraries,
   ...shell,

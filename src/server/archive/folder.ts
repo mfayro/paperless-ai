@@ -48,7 +48,12 @@ export function watchFolderProblem(dir: string, protectedDirs: string[], program
   for (const sys of SYSTEM_DIRS) {
     if (target === sys || target.startsWith(sys + path.sep)) return `${sys} is a system directory – use a folder of its own, e.g. /consume`;
   }
-  for (const p of [...new Set(protectedDirs.filter(Boolean).map(realPath))]) {
+  // Settings may use an alias for an existing directory (e.g. a symlinked temporary root).
+  // Compare both forms before polling, even for a child that does not exist yet.
+  const protectedPaths = protectedDirs.filter(Boolean).flatMap((p) =>
+    followLinks ? [realPath(p)] : [path.resolve(p), realPath(p)],
+  );
+  for (const p of new Set(protectedPaths)) {
     if (target === p || target.startsWith(p + path.sep)) return `The folder is inside ${p}, which Paperless-AI uses itself – use a folder of its own, e.g. /consume`;
     if (p.startsWith(target + path.sep)) return `The folder contains ${p}, which Paperless-AI uses itself – its files would be imported and removed`;
   }

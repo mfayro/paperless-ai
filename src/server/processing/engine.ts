@@ -1,3 +1,4 @@
+import { checkDuplicates } from './duplicates.js';
 /**
  * Processing engine: scheduled scans, a de-duplicating job queue with
  * configurable concurrency, retry handling and live status for the UI.
@@ -714,6 +715,14 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
         repo.markSkipped(documentId, doc.title, reason, doc.modified ?? null);
         log.info(`Skipping document ${documentId}: ${reason.toLowerCase()}`);
         return 'skipped';
+      }
+      if (process.env.PAPERLESS_AI_SCAN_DUPLICATES === 'true' && this.ctx.archiveMode() === 'paperless'
+          && (job.source === 'scan' || job.source === 'webhook')) {
+        const [check] = await checkDuplicates(this.ctx, [{ text: content, digest: doc.versions?.[0]?.checksum ?? undefined }], undefined, documentId);
+        if (check.match) {
+          repo.markSkipped(documentId, doc.title, `Duplicate review: ${check.match.reason} (#${check.match.existing_id})`, doc.modified ?? null);
+          return 'skipped';
+        }
       }
       return { doc, content };
     } catch (err) {

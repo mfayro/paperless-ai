@@ -12,6 +12,7 @@
 **Using it**
 
 - [Built-in archive](built-in-archive.md) – without Paperless-ngx: libraries and roles, versions, trash, moving from Paperless-ngx, export
+- [Dokumenteneingang vor Paperless-ngx](companion-intake.md) – lokale OCR und Postfachabgleich im Companion-Modus
 - [Getting documents in](intake.md) – upload, REST, WebDAV, watch folders, e-mail, phone (built-in archive)
 - [Mobile apps](mobile-apps.md) – Swift Paperless, Paperless Mobile, Paperparrot and other Paperless-ngx apps with the built-in archive
 - [AI agents (MCP)](mcp.md) – the MCP server for Claude, Hermes, OpenCode …, permissions of API keys

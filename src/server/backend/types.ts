@@ -90,6 +90,8 @@ export interface DocumentFilter {
   libraryIds?: number[];
   query?: string;
   tagsAny?: number[];
+  similarToDocumentId?: number; // Paperless-ngx only
+  inboxOnly?: boolean; // Paperless-ngx only
   tagsAll?: number[];
   tagsNone?: number[];
   /** null = documents without correspondent */
@@ -160,6 +162,8 @@ export type DocumentSort =
   'created' | '-created' | 'added' | '-added' | 'title' | '-title' | 'modified' | '-modified' | 'relevance';
 
 export interface DocumentQuery {
+  /** Optional companion MCP projection, separate from the built-in sort keys. */
+  companion?: { ordering?: string; noteHighlights: boolean };
   filter: DocumentFilter;
   sort?: DocumentSort;
   limit?: number;
@@ -177,6 +181,7 @@ export interface DocumentQueryResult {
   count: number | null;
   /** Full text snippets by document id (built-in archive). */
   snippets?: Record<number, string>;
+  hits?: Record<number, { score?: number; note_excerpt?: string; excerpt?: string }>;
 }
 
 export interface FacetCount {

@@ -58,6 +58,18 @@ export async function runBridge(o) {
       return;
     }
     const id = message && typeof message === 'object' && !Array.isArray(message) ? message.id : undefined;
+    const declared = message?.params?._meta?.['io.modelcontextprotocol/protocolVersion'];
+    const version = typeof declared === 'string' ? declared : protocolVersion;
+    const mirrored = {};
+    if (version === '2026-07-28') {
+      mirrored['Mcp-Method'] = message.method;
+      const name = message.method === 'resources/read' ? message.params.uri :
+        ['tools/call', 'prompts/get'].includes(message.method) ? message.params.name : undefined;
+      if (typeof name === 'string') {
+        mirrored['Mcp-Name'] = /^[\x21-\x7e]+$/.test(name) && !(name.startsWith('=?base64?') && name.endsWith('?='))
+          ? name : '=?base64?' + Buffer.from(name).toString('base64') + '?=';
+      }
+    }
     let res;
     try {
       res = await doFetch(o.url, {
@@ -66,7 +78,8 @@ export async function runBridge(o) {
           'Content-Type': 'application/json',
           Accept: 'application/json, text/event-stream',
           Authorization: `Bearer ${o.key}`,
-          ...(protocolVersion ? { 'MCP-Protocol-Version': protocolVersion } : {}),
+          ...(version ? { 'MCP-Protocol-Version': version } : {}),
+          ...mirrored,
         },
         body: line,
       });

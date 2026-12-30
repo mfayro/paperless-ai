@@ -22,6 +22,8 @@ import { NotConfiguredError } from '../context.js';
 import type { ProcessingEngine } from '../processing/engine.js';
 import type { RagService } from '../rag/service.js';
 import type { OcrService } from '../ocr/service.js';
+import { embeddedOAuth } from '../mcp/embedded.js';
+import { mcpOAuth } from '../mcp/oauth.js';
 import { resolveAccess } from '../auth.js';
 import { PaperlessError } from '../paperless/client.js';
 import { ArchiveError } from '../backend/types.js';
@@ -40,6 +42,8 @@ import { ocrRoutes } from '../routes/ocr.js';
 import { ocrApiRoutes } from '../routes/ocrApi.js';
 import { oidcRoutes } from '../routes/oidc.js';
 import { promptRoutes } from '../routes/prompts.js';
+import { intakeReviewRoutes } from '../routes/intakeReview.js';
+import { intakeRuleRoutes } from '../routes/intakeRules.js';
 import { promptRuleRoutes } from '../routes/promptRules.js';
 import { twoFactorRoutes } from '../routes/twoFactor.js';
 import { appTokenRoutes } from '../routes/appToken.js';
@@ -233,6 +237,7 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
   app.decorateRequest('principal', null);
   app.decorateRequest('access', null);
   const keyLimiter = new KeyRateLimiter();
+
   // Before the body is parsed and validated: unauthenticated or unauthorised callers learn nothing
   // about the input a route expects.
   app.addHook('onRequest', async (req, reply) => {
@@ -241,7 +246,10 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
     const url = req.routeOptions.url ?? '';
     let level: AuthLevel =
       req.routeOptions.config?.auth ?? (url.startsWith('/api/') || url.startsWith('/chat/') ? 'user' : 'public');
-    const resolved = await resolveAccess(ctx, req);
+    let resolved = await resolveAccess(ctx, req);
+    if (oauth && url === '/mcp' && !resolved.principal && req.headers.authorization?.startsWith('Bearer ')) {
+      resolved = (await oauth.resolve(ctx, req.headers.authorization.slice(7).trim())) ?? resolved;
+    }
     req.principal = resolved.principal;
     req.access = resolved.access;
     // The Paperless-ngx compatible API (/ngx/api/): its version headers on every answer (apps read
@@ -283,7 +291,7 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
       // WebDAV clients (scanners, file managers) ask for the credentials on this header.
       if (url.startsWith('/dav/')) reply.header('WWW-Authenticate', 'Basic realm="Paperless-AI inbox", charset="UTF-8"');
       // MCP clients: a Bearer token (the API key).
-      if (url === '/mcp') reply.header('WWW-Authenticate', 'Bearer realm="Paperless-AI MCP"');
+      if (url === '/mcp') reply.header('WWW-Authenticate', oauth && ctx.archiveMode() === 'paperless' ? oauth.challenge : 'Bearer realm="Paperless-AI MCP"');
       if (ngx) {
         // As Paperless-ngx: no credentials and wrong ones are told apart.
         const detail = req.headers.authorization ? 'Invalid token.' : 'Authentication credentials were not provided.';
@@ -361,6 +369,8 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
   await app.register(oidcRoutes(services));
   await app.register(promptRoutes(services));
   await app.register(promptRuleRoutes(services));
+  await app.register(intakeReviewRoutes(services));
+  await app.register(intakeRuleRoutes(services));
   await app.register(twoFactorRoutes(services));
   await app.register(appTokenRoutes(services));
   await app.register(avatarRoutes(services));
@@ -374,7 +384,17 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
   await app.register(davRoutes(services));
   await app.register(migrationRoutes(services));
   await app.register(ngxRoutes(services));
-  await app.register(mcpRoutes(services));
+  const oauth = process.env.PAPERLESS_AI_MCP_EMBEDDED ? await embeddedOAuth(app, ctx) : mcpOAuth();
+  if (oauth) {
+    for (const path of [oauth.path, '/.well-known/oauth-protected-resource']) {
+      app.get(path, { config: { auth: 'public' }, schema: { hide: true } }, async (_req, reply) => {
+        if (ctx.archiveMode() !== 'paperless') return reply.code(404).send();
+        return oauth.metadata;
+      });
+    }
+  }
+  const oauthDelete = oauth?.metadata.scopes_supported.some((s: string) => s === 'delete');
+  await app.register(mcpRoutes(services, Boolean(oauth), oauthDelete));
   await app.register(backupRoutes(services));
 
   // Web UI (single page app)
@@ -399,6 +419,10 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
   }
   const indexHtml = hasUi ? fs.readFileSync(indexFile!, 'utf8') : null;
   app.setNotFoundHandler((req, reply) => {
+    // Never return the single-page app as successful OAuth discovery or an inactive endpoint.
+    if (/^\/(?:oauth\/|\.well-known\/(?:oauth-|openid-configuration))/.test(req.url)) {
+      return reply.code(404).send({ error: 'Not found' });
+    }
     // Missing build files (e.g. an old tab after an upgrade) must fail as 404, not load index.html.
     const isApi = req.url.startsWith('/api/') || req.url.startsWith('/chat/') || req.url.startsWith('/assets/');
     if (req.method === 'GET' && !isApi && indexHtml) {

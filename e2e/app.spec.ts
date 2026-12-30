@@ -300,7 +300,10 @@ test('modals keep the focus while typing and trap Tab', async ({ page }) => {
   await open.click();
   const dialog = page.getByRole('dialog', { name: 'Save in the prompt library' });
   const name = dialog.getByLabel('Name');
+  // Opening the dialog populates the default name in a React effect.
+  await expect(name).toHaveValue(/^Prompt /);
   await name.fill('');
+  await expect(name).toHaveValue('');
   await name.pressSequentially('Works well for invoices');
   await expect(name).toHaveValue('Works well for invoices');
   for (let i = 0; i < 15; i++) await page.keyboard.press('Tab');
@@ -818,7 +821,47 @@ test('prompt rules: a rule analyses matching documents with its own prompt and s
   await expect(page.getByText('No rules yet – every document is analysed with the system prompt.')).toBeVisible();
 });
 
+test('reviews a correction, saves a draft, approves and revokes an intake rule', async ({ page }) => {
+  await login(page);
+  const correction = await page.request.patch('/api/documents/2', {
+    headers: { 'X-Requested-With': 'Paperless-AI' }, data: { tags: ['RuleExample'] },
+  });
+  expect(correction.ok()).toBe(true);
+  await page.goto('/settings?tab=learning');
+  await page.getByRole('button', { name: 'Review suggestion' }).first().click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('#RuleExample', { exact: true })).toBeVisible();
+  await dialog.getByLabel('Sender address').fill('orders@example.invalid');
+  await dialog.getByLabel('Scan phrases').fill('Example Shop');
+  await dialog.getByRole('button', { name: 'Save draft' }).click();
+  await expect(page.getByText('Inactive', { exact: true })).toBeVisible();
+  await page.reload();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await dialog.getByLabel('Scan phrases').fill('Example Supplies');
+  await dialog.getByRole('button', { name: 'Approve rule' }).click();
+  await expect(page.getByText('Approved', { exact: true })).toBeVisible();
+  await expect(page.getByText(/Example Supplies/)).toBeVisible();
+  await page.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await expect(page.getByText('Inactive', { exact: true })).toBeVisible();
+});
+
 // Last: switches the demo to the built-in archive.
+test('inspects a scan and defers and restores it without uploading', async ({page})=>{
+ await login(page);
+ await page.goto('/settings?tab=scans');
+ const inspect=page.getByRole('button',{name:'Inspect scan'});
+ await inspect.click();
+ const dialog=page.getByRole('dialog');
+ await expect(dialog.getByText(/Blue paper and printer toner/)).toBeVisible();
+ await expect.poll(()=>dialog.locator('img').evaluate((img)=>Reflect.get(img,'naturalWidth'))).toBeGreaterThan(0);
+ await dialog.getByRole('button',{name:'Defer scan'}).click();
+ await page.getByRole('button',{name:/Deferred scans .*1/}).click();
+ await inspect.click();
+ await dialog.getByRole('button',{name:'Return to review'}).click();
+ await page.getByRole('button',{name:/Needs a decision .*1/}).click();
+ await expect(inspect).toBeVisible();
+});
 test('moves the archive from Paperless-ngx into the built-in archive', async ({ page }) => {
   await login(page);
   await page.goto('/migration');

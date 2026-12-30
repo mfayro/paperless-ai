@@ -2,7 +2,7 @@
  * The MCP server of Paperless-AI at /mcp (Model Context Protocol, Streamable HTTP transport): AI agents
  * and assistants (Claude, Hermes, OpenCode, Cursor …) search, read, ask, change and add documents.
  *
- * - Only personal API keys with the `mcp` scope; what the tools may do follows the key's other scopes
+ * - Personal API keys or explicitly mapped OAuth grants with the `mcp` scope; what the tools may do follows the key's other scopes
  *   and libraries (tools.ts). The key's rate limit applies (app.ts).
  * - Stateless: every POST carries JSON-RPC message(s) and gets the JSON answer; no server-sent
  *   events, no sessions (GET and DELETE answer 405, as the transport allows).
@@ -17,6 +17,7 @@ import { actorName } from '../access/context.js';
 import { VERSION } from '../context.js';
 import { logger } from '../logger.js';
 import { handleMessage, hasRequest, LATEST_PROTOCOL_VERSION, PROTOCOL_VERSIONS, RPC, RpcError, type RpcResponse } from './protocol.js';
+import { checkMetadata, PER_REQUEST_VERSION, SUPPORTED } from './metadata.js';
 import { callTool, inputSchema, toolsFor, type ToolContext } from './tools.js';
 
 const log = logger.child({ module: 'mcp' });
@@ -48,7 +49,7 @@ function originAllowed(req: FastifyRequest): boolean {
 const rpcError = (reply: FastifyReply, status: number, code: number, message: string) => reply.code(status).send({ jsonrpc: '2.0', id: null, error: { code, message } });
 
 export const mcpRoutes =
-  ({ ctx, rag }: Services): FastifyPluginAsync =>
+  ({ ctx, rag }: Services, oauthEnabled = false, oauthDelete = false): FastifyPluginAsync =>
   async (app) => {
     // JSON-RPC answers to bodies that are no JSON (instead of the API's error format).
     app.removeContentTypeParser('application/json');
@@ -69,15 +70,16 @@ export const mcpRoutes =
       const scope = req.access!;
       // A personal API key: what it may do is set per key (sessions and the old global key are not for agents).
       if (scope.principal.kind !== 'user' || scope.principal.via !== 'apiKey') {
-        return rpcError(reply, 403, RPC.invalidRequest, 'The MCP server needs a personal API key with the “MCP” permission (Settings → API keys)');
-      }
-      const requested = req.headers['mcp-protocol-version'];
-      if (typeof requested === 'string' && requested && !(PROTOCOL_VERSIONS as readonly string[]).includes(requested)) {
-        return rpcError(reply, 400, RPC.invalidRequest, `Unsupported MCP protocol version ${requested} (supported: ${PROTOCOL_VERSIONS.join(', ')})`);
+        return rpcError(reply, 403, RPC.invalidRequest, 'The MCP server needs a personal API key or configured OAuth grant with MCP permission');
       }
       const body = req.body as unknown;
       if (body === undefined) return rpcError(reply, 400, RPC.invalidRequest, 'The body is empty');
       if (body && typeof body === 'object' && (body as { __parseError?: boolean }).__parseError) return rpcError(reply, 400, RPC.parseError, 'Parse error: the body is no valid JSON');
+
+      const invalid = checkMetadata(req.headers, body);
+      if (invalid) return reply.code(400).send(invalid);
+      const modern = req.headers['mcp-protocol-version'] === PER_REQUEST_VERSION;
+      const serverInfo = { name: 'paperless-ai', title: 'Paperless-AI', version: VERSION };
 
       // The client went away: stop what still runs for it (the AI answer).
       const abort = new AbortController();
@@ -88,14 +90,18 @@ export const mcpRoutes =
 
       const handle = async (method: string, params: Record<string, unknown>): Promise<unknown> => {
         switch (method) {
+          case 'server/discover':
+            if (!modern) throw new RpcError(RPC.methodNotFound, 'Method not found');
+            return { supportedVersions: SUPPORTED, capabilities: { tools: {} }, instructions: INSTRUCTIONS };
           case 'initialize': {
+            if (modern) throw new RpcError(RPC.methodNotFound, 'Use server/discover');
             const asked = typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
             const client = (params.clientInfo as { name?: string; version?: string } | undefined) ?? {};
             log.info(`MCP client ${client.name ?? 'unknown'} ${client.version ?? ''} connected as ${actorName(scope)}`);
             return {
               protocolVersion: (PROTOCOL_VERSIONS as readonly string[]).includes(asked) ? asked : LATEST_PROTOCOL_VERSION,
               capabilities: { tools: { listChanged: false } },
-              serverInfo: { name: 'paperless-ai', title: 'Paperless-AI', version: VERSION },
+              serverInfo,
               instructions: INSTRUCTIONS,
             };
           }
@@ -108,16 +114,20 @@ export const mcpRoutes =
                 title: tool.title,
                 description: tool.description,
                 inputSchema: inputSchema(tool),
+                ...(oauthEnabled && ctx.archiveMode() === 'paperless' && (oauthDelete || (tool.scope !== 'delete' && !tool.required?.includes('delete')))
+                  ? { _meta: { securitySchemes: [{ type: 'oauth2', scopes: [...new Set(['mcp', 'read', tool.scope, ...(tool.required ?? [])])] }] } }
+                  : {}),
                 annotations: { title: tool.title, ...tool.annotations },
               })),
             };
           case 'tools/call': {
-            const name = String(params.name ?? '');
+            if (typeof params.name !== 'string') throw new RpcError(RPC.invalidParams, 'Expected a tool name');
+            const name = params.name;
             const tool = toolsFor(t).find((x) => x.name === name);
             if (!tool) throw new RpcError(RPC.invalidParams, `Unknown tool: ${name || '(none)'} – or the API key may not use it`);
             const started = Date.now();
             const result = await callTool(tool, params.arguments, t);
-            log.info(`MCP ${name} by ${actorName(scope)}: ${result.isError ? `error – ${result.content[0]?.text.slice(0, 200)}` : 'ok'} (${Date.now() - started} ms)`);
+            log.info(`MCP ${name} by ${actorName(scope)}: ${result.isError ? `error` : 'ok'} (${Date.now() - started} ms)`);
             return result;
           }
           // Nothing of these here – empty lists, so clients that ask anyway are content.
@@ -142,6 +152,20 @@ export const mcpRoutes =
       }
       const answer = await handleMessage(body, handle);
       if (!answer) return reply.code(202).send();
+      // The reverse proxy can distinguish an RPC error from an upstream/client failure
+      // without recording tool arguments, response bodies, or credentials.
+      const failedTool = (answer.result as { isError?: boolean } | undefined)?.isError;
+      reply.header('X-Paperless-MCP-Outcome',
+        answer.error ? (answer.error.code === RPC.internalError ? 'internal-error' : 'rpc-error') :
+          failedTool ? 'tool-error' : 'ok');
+      if (answer.error?.code === RPC.internalError) log.warn('MCP dispatch failed (-32603)');
+      if (modern) {
+        if (answer.error?.code === RPC.methodNotFound) reply.code(404);
+        if (answer.result) {
+          const result = answer.result as { _meta?: Record<string, unknown> };
+          answer.result = { ...result, resultType: 'complete', _meta: { ...result._meta, 'io.modelcontextprotocol/serverInfo': serverInfo } };
+        }
+      }
       return reply.header('Content-Type', 'application/json').send(answer);
     });
 

@@ -1,0 +1,48 @@
+export default {
+  'Learning rules': 'Règles d’apprentissage',
+  'Check the configuration and file permissions.': 'Vérifie la configuration et les permissions du fichier.',
+  'Rule management is off. Configure rulesFile and enable ruleEditor for the scanner intake.':
+    'La gestion des règles est désactivée. Configure rulesFile et active ruleEditor pour les numérisations.',
+  'Hold for review': 'Mettre en attente pour vérification',
+  'Decision saved': 'Décision enregistrée',
+  'Outdated version or duplicate ID. Keep a copy and reload.':
+    'Version obsolète ou identifiant en double. Garde une copie et recharge la page.',
+  'Not saved. Check input, metadata and write access.':
+    'Échec de l’enregistrement. Vérifie la saisie, les métadonnées et les droits en écriture.',
+  'New rule': 'Nouvelle règle',
+  'Automatic import': 'Import automatique',
+  'Review only': 'Vérification uniquement',
+  'Approvals affect future scans.': 'Les approbations concernent les prochaines numérisations.',
+  'Approved rules only propose changes.': 'Les règles approuvées proposent seulement des modifications.',
+  'From corrections': 'À partir des corrections',
+  'Changes from history. Only applied after approval.':
+    'Modifications de l’historique. Application après approbation uniquement.',
+  'No pending suggestions. New tags and changed assignments will appear here.':
+    'Aucune suggestion en attente. Les nouvelles étiquettes et les affectations modifiées apparaîtront ici.',
+  'Review suggestion': 'Examiner la suggestion',
+  'Rule memory': 'Mémoire des règles',
+  active: 'actives',
+  'Search rules': 'Rechercher des règles',
+  'Search by rule, sender or scan phrase': 'Rechercher par règle, expéditeur ou texte numérisé',
+  'No results': 'Aucun résultat',
+  'Your drafts and approvals will appear here.': 'Tes brouillons et approbations apparaîtront ici.',
+  Approved: 'Approuvée',
+  Inactive: 'Inactive',
+  'Revoke approval?': 'Révoquer l’approbation ?',
+  'Existing documents are unchanged.': 'Les documents existants restent inchangés.',
+  'Save draft': 'Enregistrer le brouillon',
+  'Approve rule': 'Approuver la règle',
+  'Rule ID': 'Identifiant de la règle',
+  'Letters, digits, _ and -': 'Lettres, chiffres, _ et -',
+  Mailbox: 'Boîte mail',
+  Choose: 'Choisir',
+  'Sender address': 'Adresse de l’expéditeur',
+  'Scan phrases': 'Expressions dans le document',
+  'Use 1–8 lines of 4–120 characters each. All must match.':
+    'Saisis 1 à 8 lignes de 4 à 120 caractères. Toutes doivent correspondre.',
+  Action: 'Action',
+  'Assign metadata': 'Attribuer des métadonnées',
+  Unspecified: 'Non spécifié',
+  'Add tag': 'Ajouter une étiquette',
+  'Select at least one assignment.': 'Choisis au moins une affectation.',
+};

@@ -43,3 +43,67 @@ jobs:
           name: playwright-report
           path: test-results/
           retention-days: 7
+
+  companion-image:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.repository != 'clusterzx/paperless-ai'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build a local CPU image and check isolated startup
+        run: sh scripts/check-cpu-image.sh
+
+  disposable-companion:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.repository != 'clusterzx/paperless-ai'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+      - name: Test synthetic MCP traffic against disposable Paperless-ngx
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker network create fixture-net >/dev/null
+          trap 'docker rm -fv fixture-ngx fixture-cache >/dev/null 2>&1 || true; docker network rm fixture-net >/dev/null || true' EXIT
+          docker run -d --network fixture-net --name fixture-cache valkey/valkey:9-alpine >/dev/null
+          export PAPERLESS_SECRET_KEY="$(openssl rand -hex 48)"
+          export PAPERLESS_ADMIN_PASSWORD="$(openssl rand -hex 24)"
+          docker run -d --network fixture-net --name fixture-ngx -p 127.0.0.1::8000 \
+            -e PAPERLESS_REDIS=redis://fixture-cache:6379 -e PAPERLESS_ADMIN_USER=fixture \
+            -e PAPERLESS_SECRET_KEY -e PAPERLESS_DBENGINE=sqlite -e PAPERLESS_ADMIN_PASSWORD -e PAPERLESS_ALLOWED_HOSTS=127.0.0.1,localhost \
+            -e PAPERLESS_OCR_MODE=skip -e PAPERLESS_OCR_LANGUAGE=eng \
+            ghcr.io/paperless-ngx/paperless-ngx:3.6.1 >/dev/null
+          port=$(docker port fixture-ngx 8000/tcp | cut -d: -f2)
+          for attempt in {1..60}; do
+            if curl -fs --max-time 5 "http://127.0.0.1:$port/" -o /dev/null; then break; fi
+            if [ "$(docker inspect -f '{{.State.Running}}' fixture-ngx)" != true ] || [ "$attempt" -eq 60 ]; then
+              docker inspect -f 'Startup failed. Exit code {{.State.ExitCode}}, OOM {{.State.OOMKilled}}' fixture-ngx
+              exit 1
+            fi
+            sleep 3
+          done
+          export FIXTURE_READER_PASSWORD="$(openssl rand -hex 24)"
+          docker exec -i -e FIXTURE_READER_PASSWORD -w /usr/src/paperless/src fixture-ngx python3 manage.py shell <<'PY'
+          import os
+          from django.contrib.auth import get_user_model
+          from django.contrib.auth.models import Permission
+          reader = get_user_model().objects.create_user(username="reader", password=os.environ["FIXTURE_READER_PASSWORD"])
+          for code in ("view_uisettings", "view_document"):
+              reader.user_permissions.add(Permission.objects.get(content_type__app_label="documents", codename=code))
+          PY
+          DISPOSABLE_NGX_PORT="$port" node --import tsx e2e/companion-check.ts

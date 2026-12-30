@@ -72,7 +72,7 @@ export interface FileInfo {
 }
 
 /** Page count and text layer. Never throws: a damaged file is still stored. */
-export async function inspectFile(bytes: Uint8Array, mime: string): Promise<FileInfo> {
+export async function inspectFile(bytes: Uint8Array, mime: string, pageLimit = MAX_TEXT_PAGES): Promise<FileInfo> {
   try {
     if (mime === 'application/pdf') {
       const lib = await pdfiumLibrary();
@@ -81,7 +81,7 @@ export async function inspectFile(bytes: Uint8Array, mime: string): Promise<File
       try {
         const pages = doc.getPageCount();
         const parts: string[] = [];
-        for (let i = 0; i < Math.min(pages, MAX_TEXT_PAGES); i++) {
+        for (let i = 0; i < Math.min(pages, MAX_TEXT_PAGES, pageLimit); i++) {
           const page = doc.getPage(i);
           try {
             parts.push(page.getText().replace(/\r\n?/g, '\n').trim());
