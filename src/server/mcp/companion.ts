@@ -290,7 +290,7 @@ function tool<S extends z.ZodType>(
   };
 }
 
-export async function taskStatus(t: ToolContext, task_id: string, signal = t.signal, timeoutMs = 10000) {
+export async function taskStatus(t: Pick<ToolContext, 'ctx' | 'signal'>, task_id: string, signal = t.signal, timeoutMs = 10000) {
   const raw = await t.ctx.paperless().req<unknown>('/tasks/', { query: { task_id }, signal, timeoutMs });
   const list = Array.isArray(raw) ? raw : z.object({ results: z.array(z.unknown()) }).parse(raw).results;
   const task = z.object({

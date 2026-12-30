@@ -10,6 +10,7 @@ import { AppContext } from './context.js';
 import { buildApp } from './http/app.js';
 import { ProcessingEngine } from './processing/engine.js';
 import { RagService } from './rag/service.js';
+import { startIntake } from './intake/worker.js';
 import { OcrService } from './ocr/service.js';
 import { logger } from './logger.js';
 import { resetTwoFactorFromEnv } from './twoFactor.js';
@@ -61,9 +62,11 @@ async function boot(dataDir: string, root: string, here: string, restored: Stage
   workflows.start();
   engine.start();
   rag.start();
+  const stopIntake = startIntake(ctx, ocr);
 
   return {
     async stop() {
+      await stopIntake?.();
       await app.close();
       await Promise.all([engine.stop(), rag.stop(), workflows.stop()]);
       await ocr.stop();
