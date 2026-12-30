@@ -199,7 +199,9 @@ export async function editCompanion(a: Fields, t: ToolContext) {
   return { changed, updated };
 }
 
-export async function uploadCompanion(a: z.output<typeof uploadInput>, t: ToolContext) {
+type UploadFile = Pick<z.output<typeof uploadInput>, 'file_name' | 'filename' | 'text_content' | 'content_base64'>;
+
+function decodeUpload(a: UploadFile, maxBytes: number) {
   if (!!a.filename === !!a.file_name || !!a.text_content === !!a.content_base64) throw new Error();
   let name = a.file_name ?? a.filename!;
   if (/[/\\]/.test(name) || /\p{Cc}/u.test(name)) throw new Error();
@@ -210,13 +212,19 @@ export async function uploadCompanion(a: z.output<typeof uploadInput>, t: ToolCo
   if (
     !data.length ||
     (encoded && !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) ||
-    data.length > t.ctx.cfg.archive.builtin.maxUploadMb * 1024 * 1024 ||
+    data.length > maxBytes ||
     (encoded && data.toString('base64').replace(/=+$/, '') !== encoded.replace(/=+$/, ''))
   )
     throw new Error();
-  const wait = a.wait_for_completion ?? !!a.file_name;
-  if (wait && (!hasScope(t.scope, 'read') || !hasScope(t.scope, 'mcpManage'))) throw new Error();
-  const fields = await prepare(t, a);
+  return { name, data };
+}
+
+async function submitUpload(
+  a: UploadFile & Pick<Fields, 'title' | 'created'>,
+  { name, data }: ReturnType<typeof decodeUpload>,
+  fields: DocumentPatch,
+  t: ToolContext,
+) {
   const form = new FormData();
   form.append(
     'document',
@@ -234,7 +242,14 @@ export async function uploadCompanion(a: z.output<typeof uploadInput>, t: ToolCo
   const raw = await t.ctx
     .paperless()
     .req<unknown>('/documents/post_document/', { method: 'POST', body: form, signal: t.signal, timeoutMs: 300000 });
-  const task_id = typeof raw === 'string' ? label.parse(raw) : z.object({ task_id: label }).parse(raw).task_id;
+  return typeof raw === 'string' ? label.parse(raw) : z.object({ task_id: label }).parse(raw).task_id;
+}
+
+export async function uploadCompanion(a: z.output<typeof uploadInput>, t: ToolContext) {
+  const file = decodeUpload(a, t.ctx.cfg.archive.builtin.maxUploadMb * 1024 * 1024);
+  const wait = a.wait_for_completion ?? !!a.file_name;
+  if (wait && (!hasScope(t.scope, 'read') || !hasScope(t.scope, 'mcpManage'))) throw new Error();
+  const task_id = await submitUpload(a, file, await prepare(t, a), t);
   if (!wait) return { status: 'forwarded', task_id };
   const deadline = Date.now() + a.timeout_seconds * 1000;
   while (Date.now() < deadline && !t.signal?.aborted) {
@@ -247,4 +262,113 @@ export async function uploadCompanion(a: z.output<typeof uploadInput>, t: ToolCo
     await delay(Math.min(1000, Math.max(0, deadline - Date.now())), undefined, { signal: t.signal }).catch(() => {});
   }
   return { status: 'pending', task_id, retry_upload: false };
+}
+
+export const uploadsInput = z.strictObject({
+  files: z.array(z.strictObject({
+    ...common,
+    file_name: label.describe('Filename with extension, without directories.'),
+    text_content: z.string().min(1).optional().describe('Plain text for a .txt file. Omit content_base64.'),
+    content_base64: z.string().min(4).optional().describe('One encoded file. Omit text_content.'),
+  })).min(1).max(10).describe('1–10 distinct files, each with its own metadata. The upload size limit applies to the whole batch.'),
+  wait_for_completion: z.boolean().default(false).describe('Poll all submitted tasks after forwarding. Otherwise check each task_id via get_task_status.'),
+  timeout_seconds: id.max(300).default(30).describe('Shared polling budget in seconds after submission, not per file.'),
+});
+
+type BatchResult = {
+  index: number;
+  file_name: string;
+  status: 'pending' | 'success' | 'failed' | 'unknown' | 'not_sent';
+  task_id?: string;
+  document_id?: number;
+  document_ids?: number[];
+  reason?: 'metadata' | 'cancelled' | 'submission_unconfirmed' | 'status_unavailable' | 'processing_failed';
+  retry_upload: false;
+};
+
+async function pollBatch(results: BatchResult[], t: ToolContext, seconds: number) {
+  const deadline = Date.now() + seconds * 1000;
+  while (results.some(r => r.status === 'pending')) {
+    for (const r of results) {
+      if (r.status !== 'pending' || !r.task_id) continue;
+      const left = deadline - Date.now();
+      if (left <= 0 || t.signal?.aborted) return;
+      try {
+        const state = await taskStatus(t, r.task_id, t.signal, Math.min(10000, left));
+        if (state.status === 'SUCCESS') {
+          r.status = 'success';
+          if (state.document_id) r.document_id = state.document_id;
+          if (state.document_ids) r.document_ids = state.document_ids;
+        } else if (['FAILURE', 'FAILED', 'REVOKED'].includes(state.status)) {
+          r.status = 'failed';
+          r.reason = 'processing_failed';
+        }
+      } catch {
+        r.status = 'unknown';
+        r.reason = 'status_unavailable';
+      }
+    }
+    if (!results.some(r => r.status === 'pending')) return;
+    if (t.signal?.aborted || Date.now() >= deadline) return;
+    await delay(Math.min(1000, deadline - Date.now()), undefined, { signal: t.signal }).catch(() => {});
+  }
+}
+
+export async function uploadBatch(a: z.output<typeof uploadsInput>, t: ToolContext) {
+  // Validate bytes and duplicates before any write, including optional metadata creation.
+  const limit = t.ctx.cfg.archive.builtin.maxUploadMb * 1024 * 1024;
+  const decoded: ReturnType<typeof decodeUpload>[] = [];
+  let total = 0;
+  for (const [index, file] of a.files.entries()) {
+    let entry;
+    try {
+      entry = decodeUpload(file, limit);
+    } catch {
+      return { complete: false, submitted: 0, index, error: 'Invalid filename, size or content. Supply exactly one of text_content and content_base64.' };
+    }
+    total += entry.data.length;
+    if (total > limit) return { complete: false, submitted: 0, index, error: 'Batch exceeds the upload size limit.' };
+    if (decoded.some(other => other.data.equals(entry.data)))
+      return { complete: false, submitted: 0, index, error: 'Duplicate content in this batch.' };
+    decoded.push(entry);
+  }
+
+  // Serial submissions avoid racing label creation. Paperless processes the tasks independently.
+  const results: BatchResult[] = [];
+  for (const [index, file] of a.files.entries()) {
+    const r: BatchResult = { index, file_name: decoded[index].name, status: 'not_sent', retry_upload: false };
+    results.push(r);
+    if (t.signal?.aborted) {
+      r.reason = 'cancelled';
+      continue;
+    }
+    let fields;
+    try {
+      fields = await prepare(t, file);
+    } catch {
+      r.reason = 'metadata';
+      continue;
+    }
+    if (t.signal?.aborted) {
+      r.reason = 'cancelled';
+      continue;
+    }
+    try {
+      r.task_id = await submitUpload(file, decoded[index], fields, t);
+      r.status = 'pending';
+    } catch {
+      // A lost response does not imply the server rejected the upload.
+      r.status = 'unknown';
+      r.reason = 'submission_unconfirmed';
+    }
+  }
+  if (a.wait_for_completion) await pollBatch(results, t, a.timeout_seconds);
+  const counts = { success: 0, pending: 0, failed: 0, unknown: 0, not_sent: 0 };
+  for (const r of results) counts[r.status]++;
+  return {
+    complete: counts.success === results.length,
+    submitted: results.filter(r => r.task_id).length,
+    counts,
+    results,
+  };
 }

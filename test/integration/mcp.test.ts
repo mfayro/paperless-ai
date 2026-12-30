@@ -434,6 +434,103 @@ describe('Paperless-ngx companion tools', () => {
     });
     return connect(await listen(), await newKey(scopes));
   }
+  it('describes tag arrays and corrects misplaced value before any side effects', async () => {
+    const c = await companionClient(['mcp', 'read', 'write', 'mcpManage']);
+    try {
+      const tool = (await c.listTools()).tools.find(x => x.name === 'bulk_edit_documents')!;
+      expect(JSON.stringify(tool.inputSchema.properties)).toContain('Never use for tags');
+      const edit = (args: object) => call(c, 'bulk_edit_documents', { document_ids: [42], ...args });
+      for (const action of ['add_tags', 'remove_tags', 'modify_tags']) {
+        const bad = await edit({ action, value: 'Example' });
+        expect(bad.isError).toBe(true);
+        expect(bad.content[0].text).toContain('Omit value');
+      }
+      expect((await edit({ action: 'set_correspondent', add_tags: ['Example'] })).content[0].text).toContain('Use value');
+      expect(h.paperless.calls('PATCH')).toHaveLength(0);
+    } finally { await c.close(); }
+  });
+
+  it('hides and rejects upload_documents without the required scopes', async () => {
+    for (const scopes of [['mcp','read','upload'], ['mcp','read','mcpManage'], ['mcp','upload','mcpManage']] as ApiScope[][]) {
+      const c = await companionClient(scopes);
+      try {
+        expect((await c.listTools()).tools.map(x => x.name)).not.toContain('upload_documents');
+        await expect(call(c, 'upload_documents', { files: [{ file_name: 'a', text_content: 'one' }] })).rejects.toThrow();
+        expect(h.paperless.uploads).toHaveLength(0);
+      } finally { await c.close(); }
+    }
+  });
+
+  it('preflights the entire batch before uploads and label creation', async () => {
+    const c = await companionClient(['mcp','read','upload','mcpManage','metadata']);
+    try {
+      h.ctx.config.update({ archive: { builtin: { maxUploadMb: 1 } } });
+      const first = { file_name: 'a', text_content: 'one', tags: ['New'], create_missing_metadata: true };
+      const send = (files: object[]) => call(c, 'upload_documents', { files });
+      for (const files of [[], Array(11).fill(first), [first, { ...first, typo: true }]])
+        expect((await send(files)).isError).toBe(true);
+      for (const second of [
+        { file_name: '../b', text_content: 'two' }, { file_name: 'b' },
+        { file_name: 'b', content_base64: '====' }, { file_name: 'b', content_base64: 'b25l' },
+        { file_name: 'b', text_content: 'two', content_base64: 'dHdv' },
+        { file_name: 'b', text_content: 'x'.repeat(1024 * 1024) },
+      ]) expect((await send([first, second])).structuredContent).toMatchObject({ submitted: 0, index: 1, complete: false });
+      expect(h.paperless.uploads).toHaveLength(0);
+      expect(h.paperless.calls('POST','/api/tags/')).toHaveLength(0);
+    } finally { await c.close(); }
+  });
+
+  it('tracks separate uploads, metadata and partial failures without retrying POST', async () => {
+    const c = await companionClient(['mcp','read','upload','mcpManage']);
+    try {
+      const tag = h.paperless.addTag('Review');
+      let posts = 0;
+      h.paperless.intercept = r => {
+        if (r.path === '/api/documents/post_document/' && ++posts === 2) return { status: 200, body: { message: 'private-error' } };
+        if (r.path === '/api/tasks/') {
+          const id = Number(String(r.query.task_id).split('-')[1]);
+          const status = id === h.paperless.uploads[0].documentId ? 'SUCCESS' : 'FAILURE';
+          return { status: 200, body: [{ task_id: r.query.task_id, status, related_document_ids: [id] }] };
+        }
+      };
+      const reply = await call(c, 'upload_documents', { wait_for_completion: true, files: [
+        { file_name: 'a', text_content: 'one', title: 'First', tags: ['Review'] },
+        { file_name: 'b', text_content: 'two', tags: ['Missing'], create_missing_metadata: true },
+        { file_name: 'c', text_content: 'three' },
+        { file_name: 'd.txt', content_base64: 'Zm91cg==' },
+      ] });
+      const [first, second] = h.paperless.uploads;
+      expect(reply.structuredContent).toMatchObject({
+        complete: false, submitted: 2, counts: { success: 1, failed: 1, unknown: 1, not_sent: 1, pending: 0 },
+        results: [
+          { index: 0, file_name: 'a.txt', task_id: 'task-' + first.documentId, document_id: first.documentId, status: 'success' },
+          { index: 1, status: 'not_sent', reason: 'metadata' },
+          { index: 2, status: 'unknown', reason: 'submission_unconfirmed', retry_upload: false },
+          { index: 3, task_id: 'task-' + second.documentId, status: 'failed' },
+        ],
+      });
+      expect(posts).toBe(3);
+      expect(h.paperless.docs.get(first.documentId)).toMatchObject({ title: 'First', tags: [tag.id] });
+      expect(JSON.stringify(reply)).not.toContain('private-error');
+    } finally { await c.close(); }
+  });
+
+  it('returns task IDs immediately by default and preserves them after a shared timeout', async () => {
+    const c = await companionClient(['mcp','read','upload','mcpManage']);
+    try {
+      const files = Array.from({ length: 10 }, (_, i) => ({ file_name: 'doc'+i, text_content: 'text'+i }));
+      const queued = await call(c, 'upload_documents', { files });
+      expect(queued.structuredContent).toMatchObject({ submitted: 10, complete: false, counts: { pending: 10 } });
+      expect(h.paperless.calls('GET', '/api/tasks/')).toHaveLength(0);
+      h.paperless.intercept = r => r.path === '/api/tasks/'
+        ? { status: 200, body: [{ task_id: r.query.task_id, status: 'STARTED' }] } : undefined;
+      const waited = await call(c, 'upload_documents', { files: [{ file_name: 'last', text_content: 'last' }],
+        wait_for_completion: true, timeout_seconds: 1 });
+      expect(waited.structuredContent).toMatchObject({ results: [{ task_id: 'task-' + h.paperless.uploads[10].documentId, status: 'pending', retry_upload: false }] });
+      expect(h.paperless.uploads).toHaveLength(11);
+    } finally { await c.close(); }
+  });
+
   it('offers all 93 requested input names across 18 companion tools', async () => {
     const c = await companionClient([
       'mcp',

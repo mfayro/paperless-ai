@@ -2,6 +2,8 @@
 
 **Fork in Prüfung** · [Integrierte OAuth-Anmeldung für MCP](docs/guide/mcp.md#integrierte-oauth-anmeldung-für-den-companion-modus) im Companion-Modus, standardmäßig deaktiviert. [MCP 2026-07-28](docs/guide/mcp.md#mcp-2026-07-28) unterstützt Anfragen ohne vorherigen Verbindungsaufbau.
 
+**[Stapelverarbeitung über MCP](docs/guide/mcp.md#stapelerfassung-im-companion-modus)** · Im Companion-Modus bis zu zehn neue Dokumente pro Aufruf einreichen oder bis zu 100 vorhandene Dokumente gemeinsam ändern.
+
 **CPU-Image dieses Forks** · Läuft ohne Shell und Paketmanager als `65532:65532`. Vor dem Wechsel [Berechtigungen an einer Datenkopie prüfen](docs/guide/release-handoff.md#cpu-image-und-bestehende-daten).
 
 [![GitHub commit activity](https://img.shields.io/github/commit-activity/t/clusterzx/paperless-ai)](https://github.com/clusterzx/paperless-ai/commits/main)

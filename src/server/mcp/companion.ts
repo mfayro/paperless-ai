@@ -144,21 +144,39 @@ const actions = [
   'set_storage_path',
   'reprocess',
 ] as const;
-export const bulk = z.strictObject({
-  document_ids: z.array(id).min(1).max(100),
-  action: z.enum([...actions, 'delete']),
-  value: label.optional(),
-  add_tags: z.array(label).max(100).optional(),
-  remove_tags: z.array(label).max(100).optional(),
-  create_missing_metadata: z.boolean().optional(),
-  storage_path_template: z.string().trim().min(1).max(1024).optional(),
+const bulkFields = z.strictObject({
+  document_ids: z.array(id).min(1).max(100).describe('1–100 distinct IDs of existing documents. Use upload_documents for new files.'),
+  action: z.enum([...actions, 'delete']).describe('For tags use add_tags and/or remove_tags arrays. Only set_* takes value.'),
+  value: label.optional().describe('Only for set_correspondent, set_document_type or set_storage_path. Name, ID string or none to clear. Never use for tags.'),
+  add_tags: z.array(label).max(100).optional().describe('For add_tags or modify_tags. Array of tag names or ID strings, e.g. ["Invoice"].'),
+  remove_tags: z.array(label).max(100).optional().describe('For remove_tags or modify_tags. Array of existing tag names or ID strings.'),
+  create_missing_metadata: z.boolean().optional().describe('Opt in to creating missing labels. Requires metadata and mcpManage.'),
+  storage_path_template: z.string().trim().min(1).max(1024).optional().describe('Only when creating a missing storage path.'),
   confirm: z.literal(true).optional().describe('Required for delete and reprocess'),
 });
-export const restrictedBulk = bulk.extend({ action: z.enum(actions) });
+
+function validateBulk(a: z.infer<typeof bulkFields>, ctx: z.RefinementCtx) {
+  const { action, value, add_tags, remove_tags } = a;
+  if (new Set(a.document_ids).size !== a.document_ids.length)
+    ctx.addIssue({ code: 'custom', path: ['document_ids'], message: 'Use each document ID once.' });
+  if (action.endsWith('_tags')) {
+    if (value !== undefined || (!add_tags?.length && !remove_tags?.length) ||
+        (action === 'add_tags' && remove_tags?.length) || (action === 'remove_tags' && add_tags?.length)) {
+      const field = action === 'modify_tags' ? 'add_tags and/or remove_tags' : action;
+      ctx.addIssue({ code: 'custom', message: 'Use ' + field + ' as a non-empty array of tag names or ID strings. Omit value.' });
+    }
+  } else if (action.startsWith('set_') && (!value || add_tags || remove_tags)) {
+    ctx.addIssue({ code: 'custom', message: 'Use value with a name, ID string or none. Omit tag arrays.' });
+  }
+}
+export const bulk = bulkFields.superRefine(validateBulk);
+export const restrictedBulk = bulkFields.extend({
+  action: z.enum(actions).describe(bulkFields.shape.action.description!),
+  confirm: z.literal(true).optional().describe('Required for reprocess'),
+}).superRefine(validateBulk);
 
 async function batch(a: z.infer<typeof bulk>, t: ToolContext) {
   const ids = a.document_ids;
-  if (new Set(ids).size !== ids.length) throw new Error();
   if (a.action === 'delete' || a.action === 'reprocess') {
     if (!a.confirm || a.add_tags || a.remove_tags || a.value || a.create_missing_metadata || a.storage_path_template)
       throw new Error();
@@ -189,9 +207,6 @@ async function batch(a: z.infer<typeof bulk>, t: ToolContext) {
     return { results, complete: results.length === ids.length && results.every((r) => r.ok) };
   }
   const tags = ['modify_tags', 'add_tags', 'remove_tags'].includes(a.action);
-  if (tags ? a.value !== undefined || (!a.add_tags?.length && !a.remove_tags?.length) : !a.value || a.add_tags || a.remove_tags)
-    throw new Error();
-  if ((a.action === 'add_tags' && a.remove_tags?.length) || (a.action === 'remove_tags' && a.add_tags?.length)) throw new Error();
   const k = tags
     ? 'tags'
     : a.action === 'set_correspondent'
@@ -407,7 +422,7 @@ export const companionTools = [
   ),
   tool(
     'bulk_edit_documents',
-    'Edit up to 100 documents. Reprocessing requires confirm and only reports acceptance. Check each result. Use none to clear a field.',
+    'Edit 1–100 existing documents. Example: {"document_ids":[2,3],"action":"add_tags","add_tags":["Invoice"]}. Only set_* uses value. Reprocess requires confirm. Check each result before retrying. No rollback.',
     bulk,
     ['mcpManage', 'write'],
     false,

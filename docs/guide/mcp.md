@@ -92,9 +92,51 @@ All tools below require `mcp` and `read`. Only administrators can grant the addi
 | `list_metadata` | None | kind and optional name_contains. Returns IDs and names, with available counts, tag fields or field types. |
 | `create_metadata`, `update_metadata` | mcpManage, metadata | Use name to create or item and new_name to rename. Tags support color, is_inbox_tag and parent_tag. Use none to clear a parent. Storage paths require a path template on creation. Simple custom fields require data_type. |
 | `delete_metadata` | mcpManage, metadata, delete | Requires kind, item and explicit confirm=true. Irreversible. |
+| `upload_documents` | mcpManage, upload | [1–10 neue Dateien mit einzelnen Ergebnissen](#stapelerfassung-im-companion-modus) |
 | `bulk_edit_documents` | mcpManage, write | 1–100 eindeutige Dokument-IDs. Modify existing tags via modify_tags with add_tags or remove_tags. Use set_correspondent, set_document_type or set_storage_path with value (name, ID or none). |
 
 Kinds are tags, correspondents, document_types, storage_paths and custom_fields. Ambiguous names and IDs fail. Batches run sequentially without transactional rollback. Inspect complete and each result, then re-read before retrying. Record previous storage paths externally because the local undo snapshot does not contain them. Avoid competing writers.
+
+### Stapelerfassung im Companion-Modus
+
+Mit `upload_documents` lassen sich 1 bis 10 neue Dateien in einem Aufruf einreichen. Nach einem Update die Werkzeugliste im Client neu laden. Das Werkzeug benötigt `mcp`, `read`, `upload` und `mcpManage`. Für eine einzelne Datei bleibt `upload_document` verfügbar. Der integrierte Archivmodus bleibt unverändert.
+
+```json
+{
+  "files": [
+    {"file_name":"beleg-a.txt","text_content":"Musterbeleg A","title":"Einkauf A","created":"2026-03-01"},
+    {"file_name":"beleg-b.txt","text_content":"Musterbeleg B","title":"Einkauf B","tags":["Einkauf"]}
+  ],
+  "wait_for_completion": true,
+  "timeout_seconds": 30
+}
+```
+
+- Jeder Eintrag enthält `file_name` ohne Verzeichnis und genau eines der Felder `text_content` für Text oder `content_base64` für Binärdaten wie PDFs. Papierbelege müssen bereits digitalisiert sein. Metadaten gelten je Datei. Die automatische Analyse richtet sich nach der Serverkonfiguration.
+- Vor der ersten Übertragung prüft der Server die Eingabestruktur, Dateinamen, Inhalte und das gemeinsame Größenlimit. Identische Inhalte im selben Stapel werden abgewiesen. Das konfigurierte Uploadlimit gilt für die Summe der dekodierten Daten. Transport und Proxy können kleinere Grenzen setzen.
+- Das Beispiel setzt ein vorhandenes Tag voraus. Fehlende Stammdaten dürfen nur mit `create_missing_metadata: true` und zusätzlichem Recht `metadata` angelegt werden. Eine neue Pfadvorlage nur beim erstmaligen Anlegen übergeben.
+- Die Übermittlung erfolgt in Eingabereihenfolge. Paperless-ngx verarbeitet die Aufträge unabhängig. Standardmäßig gibt der Server die Auftragsnummern nach der Übermittlung zurück. Mit `wait_for_completion: true` gilt ab dann eine gemeinsame Wartezeit von standardmäßig 30, höchstens 300 Sekunden.
+- `submitted` zählt bestätigte Auftragsnummern. `complete` ist erst bei durchgehend bestätigtem Verarbeitungserfolg wahr. `counts` fasst die Zustände zusammen. Unter `results` steht je Datei der nullbasierte `index`, der Dateiname und soweit vorhanden die `task_id` und Dokument-ID. Bei einem Fehler in der Vorprüfung kann stattdessen eine Ablehnung für den ganzen Stapel zurückkommen.
+
+| Status | Weiteres Vorgehen |
+| --- | --- |
+| `success` | Dokument-ID und Metadaten prüfen. |
+| `pending` | Mit `get_task_status` und der jeweiligen `task_id` nachsehen. |
+| `failed` | Verarbeitung fehlgeschlagen. Ursache und Archivbestand prüfen. |
+| `not_sent` | Datei nicht übermittelt. Metadaten oder Abbruch prüfen. |
+| `unknown` | Annahme oder Status unklar. Auftragsliste und Archiv prüfen. |
+
+Keine automatische Wiederholung und keine gemeinsame Rücknahme. Bei Verbindungsabbruch können einzelne Dateien oder Stammdaten bereits gespeichert sein. Vor einem erneuten Aufruf abgleichen und nur nachweislich fehlende Dateien einreichen. Die Dublettenprüfung innerhalb eines Stapels schützt nicht vor wiederholten Anfragen.
+
+### Vorhandene Dokumente gemeinsam ändern
+
+Für `bulk_edit_documents` sind 1 bis 100 verschiedene Dokument-IDs erforderlich. Zum Hinzufügen eines Tags lautet der Aufruf beispielsweise
+
+```json
+{"document_ids":[2,3],"action":"add_tags","add_tags":["Einkauf"]}
+```
+
+Für `remove_tags` die Liste `remove_tags` verwenden. Bei `modify_tags` können beide Listen kombiniert werden. Nur `set_correspondent`, `set_document_type` und `set_storage_path` verwenden `value` mit einem Namen, einer ID als Zeichenkette oder `none` zum Leeren. Bei Teilerfolgen jeden Eintrag in `results` prüfen.
 
 ### Kompatibilität der Companion-Werkzeuge
 

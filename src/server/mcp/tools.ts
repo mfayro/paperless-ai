@@ -3,7 +3,7 @@
  * scope (read, write, delete, metadata, upload, chat). They go through the same code as the web
  * interface – the libraries and roles of the key's user apply to every document.
  */
-import { editCompanion, editInput, uploadCompanion, uploadInput } from './companionWrites.js';
+import { editCompanion, editInput, uploadBatch, uploadCompanion, uploadInput, uploadsInput } from './companionWrites.js';
 import { companionFilters, companionTools, restrictedBulk } from './companion.js';
 import { z } from 'zod';
 import type { AppContext } from '../context.js';
@@ -296,6 +296,17 @@ const companionSearch = searchInput.omit({ library: true }).extend({
 
 export const TOOLS: ToolDef[] = [
   ...companionTools,
+  define({
+    name: 'upload_documents',
+    title: 'Upload multiple documents',
+    description: 'Submit 1–10 new files. Each needs file_name and either text_content or content_base64. Results use zero-based index. Check each task_id with get_task_status. Never resend a batch after a timeout or unknown result. No rollback.',
+    scope: 'upload',
+    required: ['read', 'mcpManage'],
+    available: t => companion(t) && hasScope(t.scope, 'read') && hasScope(t.scope, 'mcpManage'),
+    input: uploadsInput,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    run: uploadBatch,
+  }),
   define({
     name: 'get_document_content',
     title: 'Read document text',
