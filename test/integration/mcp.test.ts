@@ -450,11 +450,89 @@ describe('Paperless-ngx companion tools', () => {
     } finally { await c.close(); }
   });
 
+  it('distinguishes renamed originals, normalized PDF text and revised amounts before creating metadata', async () => {
+    const c = await companionClient(['mcp','read','upload','mcpManage','metadata']);
+    try {
+      const text = 'Invoice 394 from Example Shop for repair of the desk on March 2 total 129 EUR';
+      h.paperless.addDocument({ id: 43, content: text });
+      const common = { tags: ['Do not create'], create_missing_metadata: true };
+      const revision = { file_name: 'revision.txt', text_content: text.replace('129','149') };
+      const files = [
+        { ...common, file_name: 'renamed', text_content: 'source' },
+        { ...common, file_name: 'scan.pdf', content_base64: Buffer.from(makePdf([[text.toUpperCase()]])).toString('base64') },
+        { ...common, ...revision },
+        { file_name: 'other', text_content: 'A completely different document' },
+        { file_name: 'copy', text_content: 'A completely  different document' },
+      ];
+      expect((await call(c, 'upload_documents', { files })).structuredContent).toMatchObject({
+        submitted: 1, results: [
+          { status: 'duplicate', existing_id: 42, reason: 'identical_file' },
+          { status: 'review_required', existing_id: 43, reason: 'same_text' },
+          { status: 'review_required', existing_id: 43, reason: 'similar_text' },
+          { status: 'pending' },
+          { status: 'review_required', previous_index: 3 },
+        ],
+      });
+      expect(h.paperless.calls('POST','/api/tags/')).toHaveLength(0);
+      const send = (args: object) => call(c, 'upload_document', { wait_for_completion: false, ...args });
+      expect((await send({ ...files[0], reviewed_against: 42 })).structuredContent).toMatchObject({ status: 'duplicate' });
+      expect((await send({ ...revision, reviewed_against: 42 })).structuredContent).toMatchObject({ status: 'review_required' });
+      expect((await send({ ...revision, reviewed_against: 43 })).structuredContent).toMatchObject({ status: 'forwarded' });
+      expect(h.paperless.uploads).toHaveLength(2);
+    } finally { await c.close(); }
+  });
+
+  it('reports missing text and unavailable checksums and checks later pages', async () => {
+    const c = await companionClient(['mcp','read','upload','mcpManage']);
+    try {
+      for (let id = 43; id <= 94; id++) h.paperless.addDocument({ id, content: 'Archive entry ' + id });
+      const file = { filename: 'test.txt', text_content: 'Archive entry 94' };
+      expect((await call(c, 'upload_document', file)).structuredContent).toMatchObject({ status: 'review_required', existing_id: 94 });
+      h.paperless.documentVersions = false;
+      const image = { filename: 'scan.png', content_base64: 'YWJj' };
+      expect((await call(c, 'upload_document', image)).structuredContent).toMatchObject({
+        status: 'forwarded', coverage: { text_available: false, checksums: false, checked: 53 },
+      });
+    } finally { await c.close(); }
+  });
+
+  it('does not send files if the archive lookup fails or is incomplete', async () => {
+    const c = await companionClient(['mcp','read','upload','mcpManage']);
+    try {
+      const file = { file_name: 'test', text_content: 'example' };
+      h.paperless.intercept = r => r.path === '/api/documents/' ? { status: 200, body: { count: 1, results: [], next: null } } : undefined;
+      expect((await call(c, 'upload_documents', { files: [file] })).isError).toBe(true);
+      expect(h.paperless.uploads).toHaveLength(0);
+    } finally { await c.close(); }
+  });
+
+  it('can pause automatic analysis after OCR, comparing only older documents', async () => {
+    const c = await companionClient(['mcp','read']);
+    const previous = process.env.PAPERLESS_AI_SCAN_DUPLICATES;
+    try {
+      process.env.PAPERLESS_AI_SCAN_DUPLICATES = 'true';
+      const text = 'Test invoice example for a new receipt on Monday';
+      h.paperless.addDocument({ id: 43, content: text });
+      h.paperless.addDocument({ id: 44, content: text.toUpperCase(), file: { data: Buffer.from('scan'), contentType: 'text/plain' } });
+      expect(await h.engine.run({ documentId: 44, source: 'scan' })).toBe('skipped');
+      expect(h.ctx.repos.documents.get(44)?.reason).toContain('same_text (#43)');
+      expect(h.paperless.calls('PATCH')).toHaveLength(0);
+    } finally {
+      if (previous === undefined) delete process.env.PAPERLESS_AI_SCAN_DUPLICATES;
+      else process.env.PAPERLESS_AI_SCAN_DUPLICATES = previous;
+      await c.close();
+    }
+  });
+
   it('hides and rejects upload_documents without the required scopes', async () => {
     for (const scopes of [['mcp','read','upload'], ['mcp','read','mcpManage'], ['mcp','upload','mcpManage']] as ApiScope[][]) {
       const c = await companionClient(scopes);
       try {
         expect((await c.listTools()).tools.map(x => x.name)).not.toContain('upload_documents');
+        if (!scopes.includes('read')) {
+          expect((await c.listTools()).tools.map(x => x.name)).not.toContain('upload_document');
+          await expect(call(c, 'upload_document', { filename: 'a', text_content: 'source' })).rejects.toThrow();
+        }
         await expect(call(c, 'upload_documents', { files: [{ file_name: 'a', text_content: 'one' }] })).rejects.toThrow();
         expect(h.paperless.uploads).toHaveLength(0);
       } finally { await c.close(); }
@@ -916,10 +994,10 @@ describe('Paperless-ngx companion tools', () => {
         storage_path: 9, archive_serial_number: 27, custom_fields: [{ field: field.id, value: 'X' }],
       });
       status = 'STARTED';
-      expect((await upload({})).structuredContent).toMatchObject({ status: 'pending', retry_upload: false });
+      expect((await upload({ text_content: 'Second' })).structuredContent).toMatchObject({ status: 'pending', retry_upload: false });
       h.paperless.intercept = null;
-      expect((await upload({})).structuredContent).toMatchObject({ status: 'unknown', retry_upload: false });
-      expect((await upload({ wait_for_completion: false })).structuredContent).toMatchObject({ status: 'forwarded' });
+      expect((await upload({ text_content: 'Third' })).structuredContent).toMatchObject({ status: 'unknown', retry_upload: false });
+      expect((await upload({ text_content: 'Fourth', wait_for_completion: false })).structuredContent).toMatchObject({ status: 'forwarded' });
       expect(h.paperless.uploads).toHaveLength(4);
     } finally { await c.close(); }
   });

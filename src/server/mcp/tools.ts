@@ -299,7 +299,7 @@ export const TOOLS: ToolDef[] = [
   define({
     name: 'upload_documents',
     title: 'Upload multiple documents',
-    description: 'Submit 1–10 new files. Each needs file_name and either text_content or content_base64. Results use zero-based index. Check each task_id with get_task_status. Never resend a batch after a timeout or unknown result. No rollback.',
+    description: 'Submit 1–10 new files. Each needs file_name and either text_content or content_base64. Results use zero-based index. Check each task_id with get_task_status. Keep review_required files for user review. Identical originals are skipped. Check coverage for missing text or checksums. Never resend a batch after a timeout or unknown result. No rollback.',
     scope: 'upload',
     required: ['read', 'mcpManage'],
     available: t => companion(t) && hasScope(t.scope, 'read') && hasScope(t.scope, 'mcpManage'),
@@ -786,7 +786,7 @@ export const TOOLS: ToolDef[] = [
 
 /** The tools the scope may use (and that are available here). */
 export function toolsFor(t: Pick<ToolContext, 'ctx' | 'rag' | 'scope'>): ToolDef[] {
-  return TOOLS.filter((tool) => hasScope(t.scope, tool.scope) && (!tool.available || tool.available(t))).map((tool) => {
+  return TOOLS.filter((tool) => (tool.name !== 'upload_document' || !companion(t) || hasScope(t.scope, 'read')) && hasScope(t.scope, tool.scope) && (!tool.available || tool.available(t))).map((tool) => {
     if (tool.name === 'search_documents') return { ...tool, input: companion(t) ? companionSearch : builtinSearch };
     if (!companion(t)) return tool;
     if (tool.name === 'bulk_edit_documents' && !hasScope(t.scope, 'delete')) return { ...tool, input: restrictedBulk };
@@ -840,7 +840,7 @@ export function toolsFor(t: Pick<ToolContext, 'ctx' | 'rag' | 'scope'>): ToolDef
           }
         },
         description:
-          'Send exactly one file_name or filename and one text_content or content_base64. file_name waits by default, filename forwards by default. Waiting requires read and mcpManage. Analysis follows the server schedule. Check task status before retrying.',
+          'Send exactly one file_name or filename and one text_content or content_base64. file_name waits by default, filename forwards by default. Waiting requires read and mcpManage. Identical originals are skipped. Keep review_required files and ask before resubmitting with reviewed_against. Check coverage for missing text or checksums. Check task status before retrying.',
       });
     return tool;
   });

@@ -1,3 +1,4 @@
+import { checkDuplicates, uploadCandidate } from '../processing/duplicates.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { canEdit, hasScope } from '../access/scope.js';
@@ -40,8 +41,12 @@ export const editInput = z.strictObject({
     .max(6)
     .optional(),
 });
+const review = {
+  reviewed_against: id.optional().describe('Only after explicit user review: ID of the matching document to keep alongside this revised copy. Never overrides identical bytes.'),
+};
 export const uploadInput = z.strictObject({
   ...common,
+  ...review,
   filename: label.optional(),
   file_name: label.optional(),
   text_content: z.string().min(1).optional(),
@@ -249,24 +254,32 @@ export async function uploadCompanion(a: z.output<typeof uploadInput>, t: ToolCo
   const file = decodeUpload(a, t.ctx.cfg.archive.builtin.maxUploadMb * 1024 * 1024);
   const wait = a.wait_for_completion ?? !!a.file_name;
   if (wait && (!hasScope(t.scope, 'read') || !hasScope(t.scope, 'mcpManage'))) throw new Error();
+  if (!hasScope(t.scope, 'read')) throw new Error();
+  const [check] = await checkDuplicates(t.ctx, [await uploadCandidate(file)], t.signal);
+  const match = check.match;
+  if (match && (match.reason === 'identical_file' || match.existing_id !== a.reviewed_against))
+    return { status: match.reason === 'identical_file' ? 'duplicate' : 'review_required', ...match, retry_upload: false };
+  if (a.reviewed_against && a.reviewed_against !== match?.existing_id) throw new Error();
+  const coverage = check.coverage;
   const task_id = await submitUpload(a, file, await prepare(t, a), t);
-  if (!wait) return { status: 'forwarded', task_id };
+  if (!wait) return { status: 'forwarded', task_id, coverage };
   const deadline = Date.now() + a.timeout_seconds * 1000;
   while (Date.now() < deadline && !t.signal?.aborted) {
     try {
       const state = await taskStatus(t, task_id, t.signal, Math.max(1, deadline - Date.now()));
-      if (['SUCCESS', 'FAILURE', 'REVOKED', 'FAILED'].includes(state.status)) return state;
+      if (['SUCCESS', 'FAILURE', 'REVOKED', 'FAILED'].includes(state.status)) return { ...state, coverage };
     } catch {
-      return { task_id, status: 'unknown', retry_upload: false };
+      return { task_id, coverage, status: 'unknown', retry_upload: false };
     }
     await delay(Math.min(1000, Math.max(0, deadline - Date.now())), undefined, { signal: t.signal }).catch(() => {});
   }
-  return { status: 'pending', task_id, retry_upload: false };
+  return { status: 'pending', coverage, task_id, retry_upload: false };
 }
 
 export const uploadsInput = z.strictObject({
   files: z.array(z.strictObject({
     ...common,
+    ...review,
     file_name: label.describe('Filename with extension, without directories.'),
     text_content: z.string().min(1).optional().describe('Plain text for a .txt file. Omit content_base64.'),
     content_base64: z.string().min(4).optional().describe('One encoded file. Omit text_content.'),
@@ -278,11 +291,14 @@ export const uploadsInput = z.strictObject({
 type BatchResult = {
   index: number;
   file_name: string;
-  status: 'pending' | 'success' | 'failed' | 'unknown' | 'not_sent';
+  status: 'pending' | 'success' | 'failed' | 'unknown' | 'not_sent' | 'duplicate' | 'review_required';
   task_id?: string;
   document_id?: number;
   document_ids?: number[];
-  reason?: 'metadata' | 'cancelled' | 'submission_unconfirmed' | 'status_unavailable' | 'processing_failed';
+  coverage?: Awaited<ReturnType<typeof checkDuplicates>>[number]['coverage'];
+  existing_id?: number;
+  previous_index?: number;
+  reason?: 'identical_file' | 'same_text' | 'similar_text' | 'review_mismatch' | 'metadata' | 'cancelled' | 'submission_unconfirmed' | 'status_unavailable' | 'processing_failed';
   retry_upload: false;
 };
 
@@ -333,6 +349,10 @@ export async function uploadBatch(a: z.output<typeof uploadsInput>, t: ToolConte
     decoded.push(entry);
   }
 
+  const candidates = [];
+  for (const file of decoded) candidates.push(await uploadCandidate(file));
+  const checks = await checkDuplicates(t.ctx, candidates, t.signal);
+  const sent: number[] = [];
   // Serial submissions avoid racing label creation. Paperless processes the tasks independently.
   const results: BatchResult[] = [];
   for (const [index, file] of a.files.entries()) {
@@ -340,6 +360,24 @@ export async function uploadBatch(a: z.output<typeof uploadsInput>, t: ToolConte
     results.push(r);
     if (t.signal?.aborted) {
       r.reason = 'cancelled';
+      continue;
+    }
+    const check = checks[index];
+    r.coverage = check.coverage;
+    const match = check.match;
+    if (match && (match.reason === 'identical_file' || match.existing_id !== file.reviewed_against)) {
+      Object.assign(r, match);
+      r.status = match.reason === 'identical_file' ? 'duplicate' : 'review_required';
+      continue;
+    }
+    if (file.reviewed_against && file.reviewed_against !== match?.existing_id) {
+      r.reason = 'review_mismatch';
+      continue;
+    }
+    const earlier = check.againstEarlier(sent);
+    if (earlier) {
+      Object.assign(r, earlier);
+      r.status = 'review_required';
       continue;
     }
     let fields;
@@ -354,6 +392,7 @@ export async function uploadBatch(a: z.output<typeof uploadsInput>, t: ToolConte
       continue;
     }
     try {
+      sent.push(index);
       r.task_id = await submitUpload(file, decoded[index], fields, t);
       r.status = 'pending';
     } catch {
@@ -363,7 +402,7 @@ export async function uploadBatch(a: z.output<typeof uploadsInput>, t: ToolConte
     }
   }
   if (a.wait_for_completion) await pollBatch(results, t, a.timeout_seconds);
-  const counts = { success: 0, pending: 0, failed: 0, unknown: 0, not_sent: 0 };
+  const counts = { success: 0, pending: 0, failed: 0, unknown: 0, not_sent: 0, duplicate: 0, review_required: 0 };
   for (const r of results) counts[r.status]++;
   return {
     complete: counts.success === results.length,

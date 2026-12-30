@@ -121,12 +121,28 @@ Mit `upload_documents` lassen sich 1 bis 10 neue Dateien in einem Aufruf einreic
 | Status | Weiteres Vorgehen |
 | --- | --- |
 | `success` | Dokument-ID und Metadaten prüfen. |
+| `duplicate` | Bereits vorhanden. Nicht erneut übermitteln. |
+| `review_required` | Quelle behalten und Fassungen vergleichen. |
 | `pending` | Mit `get_task_status` und der jeweiligen `task_id` nachsehen. |
 | `failed` | Verarbeitung fehlgeschlagen. Ursache und Archivbestand prüfen. |
 | `not_sent` | Datei nicht übermittelt. Metadaten oder Abbruch prüfen. |
 | `unknown` | Annahme oder Status unklar. Auftragsliste und Archiv prüfen. |
 
 Keine automatische Wiederholung und keine gemeinsame Rücknahme. Bei Verbindungsabbruch können einzelne Dateien oder Stammdaten bereits gespeichert sein. Vor einem erneuten Aufruf abgleichen und nur nachweislich fehlende Dateien einreichen. Die Dublettenprüfung innerhalb eines Stapels schützt nicht vor wiederholten Anfragen.
+
+### Dreistufige Duplikatprüfung im Companion-Modus
+
+Für `upload_document` ist jetzt auch `read` nötig. Vor dem Anlegen von Stammdaten oder Dokumenten vergleichen beide Upload-Werkzeuge die sichtbaren Dokumente des konfigurierten Paperless-Kontos. Der Abgleich läuft lokal ohne Sprachmodell. Er ändert und löscht keine vorhandenen Dokumente.
+
+1. `identical_file` vergleicht SHA-256 mit den von Paperless-ngx gemeldeten Originalversionen. Der Dateiname spielt keine Rolle. Das Ergebnis `duplicate` überspringt die Datei auch mit Freigabe. Bytegleiche Dateien innerhalb derselben Anfrage führen wie bisher zur Ablehnung des ganzen Stapels vor dem ersten Schreibzugriff.
+2. `same_text` vergleicht normalisierten Text ohne Unterschiede bei Großschreibung, Umbrüchen und Leerraum. Auch bei gleichem Text können Unterschriften oder Anlagen abweichen.
+3. `similar_text` meldet ähnliche Fassungen, etwa eine korrigierte Rechnung. Verglichen werden Mengen benachbarter Wortpaare ab sieben verschiedenen Paaren je Text, mit einem Dice-Koeffizienten ab 0,70. Das ist ein Hinweis. Kurze Texte, Serienbriefe und OCR-Fehler können Treffer verhindern oder vortäuschen.
+
+Die Textstufen geben `review_required` zurück. Die Quelldatei bleibt beim Aufrufer und muss dort erhalten bleiben. `existing_id` nennt einen Treffer im Archiv, `previous_index` eine zuvor eingereichte Datei im Stapel. Zuerst deren Auftragsstatus prüfen. Nur nach ausdrücklicher Entscheidung für eine separate Fassung die einzelne Datei erneut mit `reviewed_against` und der passenden Dokument-ID einreichen. Ein abweichender Treffer gibt die Datei nicht frei.
+
+**Grenzen** · Der Vorabgleich liest Textdateien in UTF-8 und die vorhandene PDF-Textebene. Für Bilddateien und reine Scans fehlt vor der OCR der Text. Über 200.000 Zeichen oder 1.000 PDF-Seiten entfällt der Textvergleich. Die Antwort unter `coverage` zeigt verfügbare Prüfsummen, Text und Lücken. Ältere APIs ohne SHA-256, generierte Archiv-PDFs, Papierkorb und unsichtbare Dokumente sind nicht zuverlässig abgedeckt. Bei einer fehlerhaften oder unvollständigen Seitenabfrage oder über 10.000 sichtbaren Einträgen bricht der Server vor der Übermittlung ab. Pro Anfrage wird der Bestand einmal seitenweise gelesen. Gleichzeitige und noch laufende Importe bleiben ein Risiko.
+
+**Direkte Scans** · Optional aktiviert `PAPERLESS_AI_SCAN_DUPLICATES=true` für die Quellen `scan` und `webhook` einen Abgleich mit kleineren Dokument-IDs nach dem Import und der Texterkennung. Voraussetzung ist ein Analyseauftrag mit mindestens zehn Zeichen. Bei einem Treffer wird die automatische Analyse mit Verweis auf den früheren Beleg übersprungen. Der neue Beleg ist zu diesem Zeitpunkt bereits gespeichert. Frühere Workflows können bereits gelaufen sein. Nach einer Sichtprüfung ist die manuelle Analyse möglich. Zum Abschalten die Variable entfernen und die Anwendung neu starten. Die native [Paperless-Einstellung](https://docs.paperless-ngx.com/configuration/#PAPERLESS_CONSUMER_DELETE_DUPLICATES) wird nicht geändert.
 
 ### Vorhandene Dokumente gemeinsam ändern
 
