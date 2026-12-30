@@ -42,6 +42,7 @@ import { ocrRoutes } from '../routes/ocr.js';
 import { ocrApiRoutes } from '../routes/ocrApi.js';
 import { oidcRoutes } from '../routes/oidc.js';
 import { promptRoutes } from '../routes/prompts.js';
+import { intakeRuleRoutes } from '../routes/intakeRules.js';
 import { promptRuleRoutes } from '../routes/promptRules.js';
 import { twoFactorRoutes } from '../routes/twoFactor.js';
 import { appTokenRoutes } from '../routes/appToken.js';
@@ -367,6 +368,7 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
   await app.register(oidcRoutes(services));
   await app.register(promptRoutes(services));
   await app.register(promptRuleRoutes(services));
+  await app.register(intakeRuleRoutes(services));
   await app.register(twoFactorRoutes(services));
   await app.register(appTokenRoutes(services));
   await app.register(avatarRoutes(services));

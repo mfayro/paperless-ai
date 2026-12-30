@@ -81,6 +81,20 @@ Beispiel für einen ausdrücklich bestätigten Ablagewunsch mit vorhandenen IDs 
 
 Bei fehlender Übereinstimmung (`no_rule`), mehreren passenden Regeln (`conflicting_rules`), einer Prüfregel (`rule_review`), ungültigen Regeln (`rules_error`) oder geänderter Fassung vor dem Upload (`rules_changed`) erfolgt keine Übermittlung. Höchstens 200 Regeln mit eindeutigen IDs und 256 KiB Dateigröße. Es gibt keine automatische Übernahme von Chat-Erinnerungen oder unbestätigten Vorschlägen.
 
+## Lernregeln und Freigabe
+
+Im Companion-Modus können angemeldete Administratoren unter **Einstellungen → Lernregeln** Vorschläge prüfen und eigene Regeln erstellen. Die Verwaltung ist standardmäßig aus. Zur Einrichtung:
+
+1. Die bisherige Regeldatei sichern. Nur beim ersten Start ohne Datei `{"version":1,"rules":[]}` anlegen. Ein leerer Regelsatz hält alle Eingänge zur Prüfung zurück.
+2. Für den Dienst einen privaten, beschreibbaren Ordner (0700) mit der Regeldatei (0600) bereitstellen. Im Container den Ordner einbinden, damit die Datei atomar ersetzt werden kann. Nur eine schreibende Instanz betreiben und parallele externe Änderungen vermeiden.
+3. In der Eingangskonfiguration neben `rulesFile` auf oberster Ebene `"ruleEditor": true` setzen. Zunächst mit `"autoImport": false` starten. Ein aktivierter Editor schaltet den automatischen Import nicht ein.
+
+**Aus Korrekturen** berücksichtigt je Dokument den jüngsten Eintrag unter den letzten 100 Änderungen der Kategorie `edit` im Anwendungsverlauf. Dazu können auch Werkzeugaufrufe gehören. Neu hinzugefügte Tags und gesetzte Zuordnungen werden vorgeschlagen. Entfernte Werte, Titel und Volltexte werden nicht in Regeln übernommen. Ausgeblendete und übernommene Vorschläge merkt sich die Anwendung lokal für die letzten 200 Entscheidungen je Konfiguration.
+
+**Vorschlag prüfen** öffnet die Zuordnung. Postfach, Absenderadresse und Textmerkmale selbst ergänzen und die Wirkung prüfen. Alternativ eine neue Regel anlegen oder den Scan zur Prüfung zurückhalten. Ein Entwurf bleibt inaktiv. Erst **Regel freigeben** macht die Regel für künftige Entscheidungen wirksam. Im Prüfmodus bleibt es bei Vorschlägen. Änderungen an aktiven Regeln erneut freigeben oder zuerst widerrufen. Bei einem veralteten Stand die Eingaben sichern und die Ansicht neu laden.
+
+**Widerrufen** deaktiviert die Regel für kommende Entscheidungen. Zum Abschalten der Oberfläche `ruleEditor` entfernen. Bereits aktive Regeln bleiben dabei wirksam. Vor einem Rückwechsel auf eine Version ohne Editor den Schlüssel entfernen und bei Bedarf die gesicherte Regeldatei wiederherstellen.
+
 ## Kontrolle und Rückweg
 
 Jeder Fall enthält die Originaldatei und eine lokale `status.json`. Zum Prüfen diese Dateien im geschützten Arbeitsordner öffnen. Betreff, Nachrichtentext und OCR-Volltext werden im Status nicht gespeichert. Bei einem eindeutigen Treffer verweisen Kontokennung, UIDVALIDITY und UID auf die Nachricht im konfigurierten Ordner. Diese Zuordnung gilt nur bei unveränderter Ordnerkonfiguration und UIDVALIDITY.

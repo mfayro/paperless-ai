@@ -821,6 +821,31 @@ test('prompt rules: a rule analyses matching documents with its own prompt and s
   await expect(page.getByText('No rules yet – every document is analysed with the system prompt.')).toBeVisible();
 });
 
+test('reviews a correction, saves a draft, approves and revokes an intake rule', async ({ page }) => {
+  await login(page);
+  const correction = await page.request.patch('/api/documents/2', {
+    headers: { 'X-Requested-With': 'Paperless-AI' }, data: { tags: ['RuleExample'] },
+  });
+  expect(correction.ok()).toBe(true);
+  await page.goto('/settings?tab=learning');
+  await page.getByRole('button', { name: 'Review suggestion' }).first().click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('#RuleExample', { exact: true })).toBeVisible();
+  await dialog.getByLabel('Sender address').fill('orders@example.invalid');
+  await dialog.getByLabel('Scan phrases').fill('Example Shop');
+  await dialog.getByRole('button', { name: 'Save draft' }).click();
+  await expect(page.getByText('Inactive', { exact: true })).toBeVisible();
+  await page.reload();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await dialog.getByLabel('Scan phrases').fill('Example Supplies');
+  await dialog.getByRole('button', { name: 'Approve rule' }).click();
+  await expect(page.getByText('Approved', { exact: true })).toBeVisible();
+  await expect(page.getByText(/Example Supplies/)).toBeVisible();
+  await page.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await expect(page.getByText('Inactive', { exact: true })).toBeVisible();
+});
+
 // Last: switches the demo to the built-in archive.
 test('moves the archive from Paperless-ngx into the built-in archive', async ({ page }) => {
   await login(page);

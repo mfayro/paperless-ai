@@ -20,6 +20,7 @@ const account = z.strictObject({
 export const intakeConfig = z.strictObject({
   root: absolute,
   rulesFile: absolute.optional(),
+  ruleEditor: z.boolean().default(false),
   accounts: z.array(account).min(1).max(8).refine(a => new Set(a.map(x => x.id)).size === a.length),
   intervalSeconds: z.number().int().min(10).max(3600).default(60),
   autoImport: z.boolean().default(false),

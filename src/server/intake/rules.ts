@@ -13,7 +13,7 @@ const fields = z.strictObject({
   storage_path: id.optional(),
 }).refine(f => !!(f.tags?.length || f.document_type || f.correspondent || f.storage_path));
 
-const rule = z.strictObject({
+export const rule = z.strictObject({
   id: key,
   approved: z.boolean().default(false),
   account: key,
@@ -33,7 +33,7 @@ function normalize(text: string) {
   return text.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
 }
 
-// Only operator-approved data from a dedicated local file. No model or mail text can write rules.
+// Only explicit operator decisions. Mail and model output cannot activate rules.
 export async function readMemory(path: string) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {

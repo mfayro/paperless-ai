@@ -202,6 +202,14 @@ llm.reply((req: ChatRequestInfo) => {
 
 // ------------------------------------------------------------------ app
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'paperless-ai-demo-'));
+// The demo may only edit a disposable synthetic rule file.
+const rulesFile = path.join(dataDir, 'rules.json');
+fs.writeFileSync(rulesFile, JSON.stringify({ version: 1, rules: [] }), { mode: 0o600 });
+process.env.PAPERLESS_AI_INTAKE_CONFIG = path.join(dataDir, 'intake.json');
+fs.writeFileSync(process.env.PAPERLESS_AI_INTAKE_CONFIG, JSON.stringify({
+  root: dataDir, rulesFile, ruleEditor: true,
+  accounts: [{ id: 'demo', host: 'mail.invalid', username: 'test', credentialFile: path.join(dataDir, 'missing') }],
+}));
 // In setup-wizard mode the embeddings are pinned to the fake LLM so tests never download a model.
 const ctx = new AppContext({ dataDir, env: fresh ? { RAG_EMBEDDING_PROVIDER: 'custom', RAG_EMBEDDING_MODEL: 'mock-embed' } : {} });
 if (!fresh) {

@@ -2,7 +2,7 @@
 
 **Fork in Prüfung** · [Integrierte OAuth-Anmeldung für MCP](docs/guide/mcp.md#integrierte-oauth-anmeldung-für-den-companion-modus) im Companion-Modus, standardmäßig deaktiviert. [MCP 2026-07-28](docs/guide/mcp.md#mcp-2026-07-28) unterstützt Anfragen ohne vorherigen Verbindungsaufbau.
 
-**[Dokumenteneingang vor Paperless-ngx](docs/guide/companion-intake.md)** · Optionale lokale OCR, Duplikatprüfung und lesender IMAP-Abgleich für Scanner. Optionaler Inhalts- und Anhangvergleich mit [persönlichen Regeln](docs/guide/companion-intake.md#persönliches-regelgedächtnis). Standardmäßig deaktiviert.
+**[Dokumenteneingang vor Paperless-ngx](docs/guide/companion-intake.md)** · Optionale lokale OCR, Duplikatprüfung und lesender IMAP-Abgleich für Scanner. Optionaler Inhalts- und Anhangvergleich mit [persönlichen Regeln](docs/guide/companion-intake.md#persönliches-regelgedächtnis) und [Freigabe unter Einstellungen → Lernregeln](docs/guide/companion-intake.md#lernregeln-und-freigabe). Standardmäßig deaktiviert.
 
 **[Stapelverarbeitung über MCP](docs/guide/mcp.md#stapelerfassung-im-companion-modus)** · Im Companion-Modus bis zu zehn neue Dokumente pro Aufruf einreichen oder bis zu 100 vorhandene Dokumente gemeinsam ändern. [Duplikatprüfung](docs/guide/mcp.md#dreistufige-duplikatprüfung-im-companion-modus) für Uploads und optional für direkte Scans.
 
