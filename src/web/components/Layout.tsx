@@ -536,7 +536,7 @@ export function Layout({ children }: { children: ReactNode }) {
   ];
   // Every settings tab as a target of ⌘K ("Settings: AI provider").
   const settingsTargets: NavItem[] = admin
-    ? settingsTabs().filter(x => session?.archive?.mode !== 'builtin' || x.id !== 'learning').map((x) => ({
+    ? settingsTabs().filter(x => session?.archive?.mode !== 'builtin' || !['learning','scans'].includes(x.id)).map((x) => ({
         href: `/settings?tab=${x.id}`,
         label: `${t('Settings')}: ${x.label}`,
         icon: <Settings />,

@@ -847,6 +847,21 @@ test('reviews a correction, saves a draft, approves and revokes an intake rule',
 });
 
 // Last: switches the demo to the built-in archive.
+test('inspects a scan and defers and restores it without uploading', async ({page})=>{
+ await login(page);
+ await page.goto('/settings?tab=scans');
+ const inspect=page.getByRole('button',{name:'Inspect scan'});
+ await inspect.click();
+ const dialog=page.getByRole('dialog');
+ await expect(dialog.getByText(/Blue paper and printer toner/)).toBeVisible();
+ await expect.poll(()=>dialog.locator('img').evaluate((img)=>Reflect.get(img,'naturalWidth'))).toBeGreaterThan(0);
+ await dialog.getByRole('button',{name:'Defer scan'}).click();
+ await page.getByRole('button',{name:/Deferred scans .*1/}).click();
+ await inspect.click();
+ await dialog.getByRole('button',{name:'Return to review'}).click();
+ await page.getByRole('button',{name:/Needs a decision .*1/}).click();
+ await expect(inspect).toBeVisible();
+});
 test('moves the archive from Paperless-ngx into the built-in archive', async ({ page }) => {
   await login(page);
   await page.goto('/migration');

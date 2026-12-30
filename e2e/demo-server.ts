@@ -9,6 +9,9 @@
  * GET /__demo/info returns the URLs of the fake services (used by the e2e tests).
  */
 import fs from 'node:fs';
+import {createHash,randomUUID} from 'node:crypto';
+import {intakeConfig} from '../src/server/intake/mail.js';
+import {reviewScope} from '../src/server/intake/worker.js';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -207,7 +210,7 @@ const rulesFile = path.join(dataDir, 'rules.json');
 fs.writeFileSync(rulesFile, JSON.stringify({ version: 1, rules: [] }), { mode: 0o600 });
 process.env.PAPERLESS_AI_INTAKE_CONFIG = path.join(dataDir, 'intake.json');
 fs.writeFileSync(process.env.PAPERLESS_AI_INTAKE_CONFIG, JSON.stringify({
-  root: dataDir, rulesFile, ruleEditor: true,
+  root: dataDir, rulesFile, ruleEditor: true, reviewDesk: true,
   accounts: [{ id: 'demo', host: 'mail.invalid', username: 'test', credentialFile: path.join(dataDir, 'missing') }],
 }));
 // In setup-wizard mode the embeddings are pinned to the fake LLM so tests never download a model.
@@ -258,6 +261,17 @@ if (!fresh && demoArchive === 'builtin') {
     });
   }
 }
+const sampleConfig=intakeConfig.parse(JSON.parse(fs.readFileSync(process.env.PAPERLESS_AI_INTAKE_CONFIG,'utf8')));
+const sampleDir=path.join(dataDir,'review',randomUUID());
+fs.mkdirSync(sampleDir,{recursive:true});
+const lines=['Example Stationery','Invoice 65431','Blue paper and printer toner','Total 125.90 EUR'];
+const sample=makePdf([lines]);
+fs.writeFileSync(path.join(sampleDir,'source.pdf'),sample);
+fs.writeFileSync(path.join(sampleDir,'status.json'),JSON.stringify({
+  status:'no_mail',filename:'Scan-65431.pdf',text:lines.join('\n'),pages:1,
+  scope:reviewScope(sampleConfig),target:createHash('sha256').update(paperless.url).digest('hex'),
+  digest:createHash('sha256').update(sample).digest('hex'),
+}));
 app.get('/__demo/info', { config: { auth: 'public' } }, async () => ({
   paperlessUrl: paperless.url,
   paperlessToken: paperless.token,

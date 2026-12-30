@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { matchMail, intakeConfig } from '../../src/server/intake/mail.js';
+import { previewMail, matchMail, intakeConfig } from '../../src/server/intake/mail.js';
 import { FakeOcrEngine } from '../helpers/fakeOcr.js';
 
 const io = vi.hoisted(() => ({
@@ -72,4 +72,20 @@ describe('Read-only mail retrieval', () => {
     await expect(matchMail(accounts, '55555', signal, scan)).rejects.toThrow('Incomplete message');
     expect(io.closed).toBe(true);
   });
+});
+
+it('reads only the referenced message in the original mailbox generation',async()=>{
+ const config=intakeConfig.parse({root:'/spool',accounts});
+ io.secret.mockResolvedValue('fixture');
+ io.open.mockResolvedValue({readOnly:true,uidValidity:1n});
+ const ref={account:'one',uid:4,uidValidity:'1'};
+ io.source.mockResolvedValueOnce(rows[1]).mockResolvedValueOnce({uid:4,source:body});
+ expect(await previewMail(config,ref,signal)).toMatchObject({subject:'Order',sender:'test@example.invalid',body:'Invoice 55555'});
+ io.open.mockResolvedValueOnce({readOnly:true,uidValidity:2n});
+ await expect(previewMail(config,ref,signal)).rejects.toThrow('Mailbox changed');
+ expect(io.source).toHaveBeenCalledTimes(2);
+ io.source.mockResolvedValueOnce(rows[1]);
+ config.accounts[0].matchContent=false;
+ expect((await previewMail(config,ref,signal)).body).toBeUndefined();
+ expect(io.source).toHaveBeenCalledTimes(3);
 });

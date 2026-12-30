@@ -95,6 +95,18 @@ Im Companion-Modus können angemeldete Administratoren unter **Einstellungen →
 
 **Widerrufen** deaktiviert die Regel für kommende Entscheidungen. Zum Abschalten der Oberfläche `ruleEditor` entfernen. Bereits aktive Regeln bleiben dabei wirksam. Vor einem Rückwechsel auf eine Version ohne Editor den Schlüssel entfernen und bei Bedarf die gesicherte Regeldatei wiederherstellen.
 
+## Dokumenteneingang
+
+Mit `"reviewDesk": true` auf oberster Ebene der Eingangskonfiguration wird **Einstellungen → Dokumenteneingang** für angemeldete Administratoren des Companion-Modus aktiviert. Standardmäßig aus. Nur mit privatem Arbeitsordner, genau einer schreibenden Instanz und einem Archiv pro Eingang verwenden. Alle Administratoren mit Zugriff auf diese Ansicht sehen diesen Eingang einschließlich der freigegebenen Postfachdaten. Kein gemeinsamer Eingang für getrennte Berechtigungsbereiche.
+
+- **Zu prüfen** zeigt neue zurückgehaltene Fälle. **Scan prüfen** zeigt den Grund, die nach Seiten abrufbare Vorschau und den OCR-Text. Anklicken öffnet die gerenderte Seite. Für einen gefundenen Archivbeleg erscheinen dessen Nummer, Titel, Vorschaubild und Text daneben. Alte Fälle ohne Archivbindung und unlesbare Statusdateien bleiben der manuellen Ordnerprüfung vorbehalten.
+- **E-Mail und Anhänge anzeigen** liest nur eine eindeutig zugeordnete Nachricht mit passender Postfachkennung und UID-Gültigkeit erneut, ohne sie als gelesen zu markieren. Standardmäßig nur Betreff und Absender. Mit `matchContent` zusätzlich höchstens 16.000 Zeichen Nachrichtentext, Typ und Größe von maximal 50 Anhängen, kurze Textauszüge und begrenzte Vorschauen (bis zu vier PDF-Texte und vier gerenderte Bilder). Keine HTML-Ausführung, externen Bilder oder Originaldownloads.
+- **Zurückstellen** verschiebt den ganzen Fall nach `deferred`. **Wieder vorlegen** verschiebt ihn zurück. Kein Löschen und kein automatisches Wiederholen. **Identische Dateien** bleibt schreibgeschützt.
+- **Import freigeben** übernimmt nach Bestätigung das Original und die ausgewählten vorhandenen Metadaten. Diese einzelne manuelle Entscheidung sendet auch bei ausgeschaltetem automatischen Import. Bei gleichem oder ähnlichem Text eine abweichende Fassung ausdrücklich bestätigen. Bytegleiche Originale, unvollständiger Archivvergleich, veränderte Dateien, ein aktiver Auftrag und technische Fehler sperren den Import. Bei unklarer Antwort zuerst den aktiven Auftrag und das Zielarchiv prüfen. Ein angenommener Auftrag gilt erst nach Bestätigung der Originalprüfsumme als importiert.
+- Mit aktiviertem Regeleditor lassen sich die gewählten Zuordnungen nach Auftragserteilung in den Editor übernehmen. Die Bedingungen prüfen und ergänzen. Speichern oder Freigeben sind separate Entscheidungen. Keine automatische Aktivierung.
+
+**Datenschutz und Rückweg.** Der aktivierte Eingang speichert für neue Prüffälle auch OCR-Text (bis zu 200.000 Zeichen) in der privaten Statusdatei. Mailinhalte werden für die Vorschau bei Bedarf abgerufen und nicht in der Statusdatei gespeichert. Vor einer Änderung der Postfachkonfiguration offene Fälle prüfen. Zum Abschalten `reviewDesk` entfernen, vor einem Versionswechsel die Ordner sichern. Bereits gespeicherte Texte und zurückgestellte Fälle bleiben erhalten. Ausstehende Übertragungen zuerst abgleichen.
+
 ## Kontrolle und Rückweg
 
 Jeder Fall enthält die Originaldatei und eine lokale `status.json`. Zum Prüfen diese Dateien im geschützten Arbeitsordner öffnen. Betreff, Nachrichtentext und OCR-Volltext werden im Status nicht gespeichert. Bei einem eindeutigen Treffer verweisen Kontokennung, UIDVALIDITY und UID auf die Nachricht im konfigurierten Ordner. Diese Zuordnung gilt nur bei unveränderter Ordnerkonfiguration und UIDVALIDITY.

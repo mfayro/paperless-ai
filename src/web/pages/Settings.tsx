@@ -14,6 +14,7 @@ import {
   Image as ImageIcon,
   Workflow,
 } from 'lucide-react';
+import { IntakeReview } from '../components/IntakeReview';
 import { IntakeRules } from '../components/IntakeRules';
 import PromptsPage from './Prompts';
 import { MERGED_TABS, settingsTabs, TAB_IDS, type TabId } from '../lib/settingsTabs';
@@ -490,7 +491,7 @@ function AdminSettings() {
   // Unknown tabs (old links, typos) show the first tab instead of an empty page.
   const { session } = useSession();
   const builtin = session?.archive?.mode === 'builtin';
-  const tab: TabId = TAB_IDS.find((id) => id === requested && (!builtin || id !== 'learning')) ?? 'archive';
+  const tab: TabId = TAB_IDS.find((id) => id === requested && (!builtin || !['learning','scans'].includes(id))) ?? 'archive';
   const [loaded, setLoaded] = useState<SettingsResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [draft, set, setDraft] = useDraft<Config | null>(null);
@@ -583,10 +584,10 @@ function AdminSettings() {
 
   const locked = loaded.locked;
   const tagNames = meta.tags.map((tag) => tag.name);
-  const tabs = settingsTabs().filter(x => !builtin || x.id !== 'learning');
+  const tabs = settingsTabs().filter(x => !builtin || !['learning','scans'].includes(x.id));
   const groups = [...new Set(tabs.map((x) => x.group))];
   const props = { draft, set, locked };
-  const formTab = !['learning', 'integrations', 'users', 'audit', 'keys', 'account', 'logs', 'diagnostics'].includes(tab);
+  const formTab = !['learning','scans', 'integrations', 'users', 'audit', 'keys', 'account', 'logs', 'diagnostics'].includes(tab);
   const wide = tab === 'logs' || tab === 'diagnostics';
   // The playground and the wizard are pages of their own: leave the settings only after confirming.
   const leave = async (href: string) => {
@@ -667,6 +668,7 @@ function AdminSettings() {
               <AiSection {...props} apiBase="settings" />
             </Card>
           )}
+          {tab === 'scans' && !builtin && <IntakeReview />}
           {tab === 'learning' && !builtin && <IntakeRules />}
           {tab === 'processing' && (
             <div className="space-y-6">

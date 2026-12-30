@@ -68,7 +68,7 @@ async function current(ctx: AppContext) {
   return { path, key, ignored, board };
 }
 
-async function validate(ctx: AppContext, item: IntakeRule) {
+export async function validate(ctx: AppContext, item: Pick<IntakeRule, "action">) {
   if (item.action.type === 'review') return;
   const { tags, correspondent, document_type, storage_path } = item.action.fields;
   const data = await ctx.metadata().snapshot();

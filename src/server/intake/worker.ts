@@ -15,12 +15,13 @@ const log = logger.child({ module: 'intake' });
 const allowed = new Set(['.pdf', '.jpg', '.jpeg', '.png', '.tiff', '.tif']);
 const pending = z.object({ status: z.literal('pending'), task: z.string().min(1), digest: z.string(), target: z.string() }).passthrough();
 
-async function record(dir: string, state: object) {
-  await writeFile(join(dir, '.next'), JSON.stringify(state), { mode: 0o600, flush: true });
-  await rename(join(dir, '.next'), join(dir, 'status.json'));
+export async function record(dir: string, state: object) {
+  const tmp=join(dir, randomUUID()+'.tmp');
+  await writeFile(tmp, JSON.stringify(state), { mode: 0o600, flush: true,flag:'wx' });
+  await rename(tmp, join(dir, 'status.json'));
 }
 
-async function loadScan(path: string, limit: number) {
+export async function loadScan(path: string, limit: number) {
   if (!(await lstat(path)).isFile()) throw new Error('Unsupported file');
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -39,8 +40,18 @@ async function loadScan(path: string, limit: number) {
   } finally { await handle.close(); }
 }
 
+export function reviewScope(config: IntakeConfig) {
+ return createHash('sha256').update(JSON.stringify([config.root,config.accounts,config.rulesFile])).digest('hex');
+}
+
 // One consumer per private spool. A directory claim is exclusive across ticks and restarts.
 // Unknown submissions stay in active until an operator reconciles them. Never repeat a POST.
+const busy=new Set<string>();
+export async function exclusive<T>(root:string,run:()=>Promise<T>){
+ if(busy.has(root))throw new Error('Intake busy');
+ busy.add(root);
+ try{return await run()}finally{busy.delete(root)}
+}
 export class ScanIntake {
   constructor(
     private readonly ctx: AppContext,
@@ -49,7 +60,8 @@ export class ScanIntake {
     private readonly lookup = matchMail,
   ) {}
 
-  async once(signal: AbortSignal) {
+  async once(signal: AbortSignal) {return exclusive(this.config.root,()=>this.process(signal))}
+  private async process(signal: AbortSignal) {
     if (this.ctx.archiveMode() !== 'paperless' || !this.ctx.archiveConfigured() || !this.ctx.cfg.setupCompleted) return;
     const { root, accounts, autoImport } = this.config;
     const target = createHash('sha256').update(this.ctx.cfg.paperless.url).digest('hex');
@@ -86,12 +98,17 @@ export class ScanIntake {
     let stage = 'invalid_file';
     let submitting = false;
     const details: Record<string, unknown> = { filename: file.name };
+    if (this.config.reviewDesk) Object.assign(details,{target,scope:reviewScope(this.config)});
     try {
       const data = await loadScan(path, Math.min(32, this.ctx.cfg.archive.builtin.maxUploadMb) * 1024 * 1024);
       const digest = createHash('sha256').update(data).digest('hex');
       details.digest = digest;
       stage = 'ocr_error';
       const result = await this.ocr.readFile(data, { label: 'Scan', signal });
+      if (this.config.reviewDesk && result.text.length<=200000) {
+        details.text=result.text;
+        details.pages=result.totalPages;
+      }
       if (!result.totalPages || result.pages.length !== result.totalPages || result.pages.some(p => !p.text.trim() || !(p.meanScore >= 0.8))
           || result.text.trim().length < 20 || result.text.length > 200000) return finish('review', 'uncertain_ocr', details);
       stage = 'archive_error';
@@ -133,6 +150,7 @@ export class ScanIntake {
       if (!current.equals(data) || api !== this.ctx.paperless() || this.ctx.archiveMode() !== 'paperless') throw new Error();
       if (rulesFile && (await readMemory(rulesFile)).revision !== details.revision) return finish('review', 'rules_changed', details);
       form.append('document', new Blob([new Uint8Array(data)]), file.name);
+      delete details.text;
       await record(active, { ...details, status: 'unconfirmed', target });
       signal.throwIfAborted();
       submitting = true;
