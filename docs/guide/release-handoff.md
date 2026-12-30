@@ -21,3 +21,9 @@ Development baseline is upstream v4.13.1 (c7b1d4f9beb2b20bdb46117d42d35802f6fe64
 ## Disposable image smoke test
 
 Run `sh scripts/check-cpu-image.sh` in a clean checkout on an isolated local Docker test host. It builds from the committed tree, prints the local image ID and architecture and checks health using temporary storage with networking disabled. The build downloads dependencies. A registry digest, upgrade rehearsal, authenticated API checks and release approval are separate requirements.
+
+## CPU-Image und bestehende Daten
+
+Der CPU-Build übernimmt Node aus der Build-Stufe. Die minimale glibc-Laufzeit enthält weder Shell noch Paketmanager. Sie verwendet UID und GID `65532:65532`. Für Wartungsbefehle die Node-CLI direkt aufrufen. Bei jeder Aktualisierung beide Basis-Digests prüfen, das fertige Image einschließlich Betriebssystem und Anwendungsabhängigkeiten scannen und die Zielarchitekturen einzeln testen. Die CUDA-Variante benötigt eine eigene Abnahme.
+
+Ein neues, von Docker verwaltetes Datenvolume übernimmt die Verzeichnisrechte aus dem Image. Bei bestehenden Daten zuerst die schreibenden Dienste anhalten und eine geprüfte **Kopie** der Sicherung auf einem neuen Volume bereitstellen. Die Zuordnung der numerischen IDs auf dem Host prüfen. Nur die Kopie und die jeweils benötigten Archiv-, Eingangs- und Exportpfade für das Dienstkonto freigeben. Die ursprünglichen Eigentümer, ACLs und Daten für die Rückkehr zum alten Image erhalten. Kein allgemeines Schreibrecht vergeben. Vor der Migration den Schreibzugriff mit der vorgesehenen Identität testen. Nach dem Neustart den Gesundheitszustand erneut prüfen.

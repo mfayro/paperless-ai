@@ -6,7 +6,7 @@ ARG VARIANT=cpu
 ARG CUDA_IMAGE=nvidia/cuda:13.0.3-cudnn-runtime-ubuntu24.04
 
 # ---------------------------------------------------------------- build
-FROM node:22-bookworm-slim AS build
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS build
 ARG VARIANT
 WORKDIR /app
 # CPU binaries of ONNX Runtime are bundled with the npm package; the CUDA provider is added below for VARIANT=cuda.
@@ -43,11 +43,18 @@ RUN if [ "$VARIANT" = "cuda" ]; then \
     fi
 
 # ---------------------------------------------------------------- runtime
-FROM node:22-bookworm-slim AS runtime-cpu
+# Keep the build toolchain out of the CPU runtime. The empty directory also
+# gives fresh Docker volumes the ownership required by the unprivileged user.
+RUN mkdir -p /runtime-data
+FROM cgr.dev/chainguard/glibc-dynamic@sha256:0030f5220c09b0a47231272acc7ecf03420603cba76bc586228e2f15ea064551 AS runtime-cpu
+COPY --from=build /usr/local/bin/node /usr/local/bin/node
+COPY --from=build --chown=65532:65532 /runtime-data /app/data
+ENV PATH="/usr/local/bin:${PATH}" HOME=/home/nonroot
+USER 65532:65532
 
 FROM ${CUDA_IMAGE} AS runtime-cuda
 # Node.js from the official image (same version as the build stage).
-COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=build /usr/local/bin/node /usr/local/bin/node
 # No CUDA banner on every start.
 ENTRYPOINT []
 
@@ -74,7 +81,7 @@ VOLUME ["/app/data"]
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PAPERLESS_AI_PORT||3000)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+  CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PAPERLESS_AI_PORT||3000)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 
 # Node handles SIGTERM itself (graceful shutdown); no process manager needed.
 CMD ["node", "dist/server/index.js"]

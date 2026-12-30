@@ -2,6 +2,8 @@
 
 **Fork in Prüfung** · [Integrierte OAuth-Anmeldung für MCP](docs/guide/mcp.md#integrierte-oauth-anmeldung-für-den-companion-modus) im Companion-Modus, standardmäßig deaktiviert. [MCP 2026-07-28](docs/guide/mcp.md#mcp-2026-07-28) unterstützt Anfragen ohne vorherigen Verbindungsaufbau.
 
+**CPU-Image dieses Forks** · Läuft ohne Shell und Paketmanager als `65532:65532`. Vor dem Wechsel [Berechtigungen an einer Datenkopie prüfen](docs/guide/release-handoff.md#cpu-image-und-bestehende-daten).
+
 [![GitHub commit activity](https://img.shields.io/github/commit-activity/t/clusterzx/paperless-ai)](https://github.com/clusterzx/paperless-ai/commits/main)
 [![Docker Pulls](https://img.shields.io/docker/pulls/clusterzx/paperless-ai)](https://hub.docker.com/r/clusterzx/paperless-ai)
 [![GitHub Stars](https://img.shields.io/github/stars/clusterzx)](https://github.com/clusterzx)
